@@ -189,18 +189,6 @@ output    = attention · V
   MLX ships a fused `mx.fast.scaled_dot_product_attention`, but seeing the steps is the point. Do
   not replace it.
 
-#### Grouped-query attention (GQA)
-
-By default `n_kv_head == n_head` → ordinary multi-head attention. Set `n_kv_head` **lower** (it
-must divide `n_head`) and several query heads share each K/V head. Q gets `n_head` heads; K and V
-get `n_kv_head` heads. After RoPE and the cache concat, `repeat_kv` expands the K/V heads to line
-up with the query heads for the score computation. The win: the **KV cache stores the smaller
-K/V tensors**, which is the dominant inference-memory cost on long contexts. Used by Llama-2-70B,
-Mistral, Qwen, etc.
-
-Because Q and K/V can have different head counts, the projections are **separate** (`q_proj`,
-`kv_proj`) rather than one fused `qkv` matrix.
-
 #### Two optional attention tweaks (recent papers)
 
 Both are off by default and config-gated; each travels with the checkpoint (the flag lives in the
@@ -359,7 +347,7 @@ token (O(T) per token). Implementation:
 
 - `CausalSelfAttention` accepts a `(past_k, past_v)` cache, concatenates the new K/V, and returns
   the updated cache. RoPE uses the cache length as a position `offset` so new tokens get the right
-  absolute positions. Under GQA the cache holds the smaller `n_kv_head` tensors.
+  absolute positions.
 - `generate` keeps a per-layer cache and feeds **only the newest token** on the fast path. It
   rebuilds the cache from scratch only when there isn't one yet, or when the sequence grows past
   `block_size` — re-priming on the last `block_size` tokens keeps every RoPE position inside
@@ -489,7 +477,6 @@ story of LLM scaling in miniature.
 | `block_size` | 128 | context length — how many previous tokens the model can see |
 | `n_embd` | 192 | model width `C` (size of each token vector); must be divisible by `n_head` |
 | `n_head` | 6 | number of attention heads |
-| `n_kv_head` | 6 | number of K/V heads; `< n_head` (and dividing it) enables GQA |
 | `n_layer` | 6 | number of transformer blocks (depth = reasoning steps) |
 | `dropout` | 0.1 | regularization |
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
@@ -568,13 +555,11 @@ The defaults give **~2.68M** parameters. Rough breakdown per the default config
 (`n_embd=192`, `n_layer=6`, `n_head=6`, vocab≈65 for char):
 
 - Token embedding (also the tied LM head): `vocab × n_embd`.
-- Per block: attention `q_proj + kv_proj + proj` (≈ `3 × n_embd²`) + SwiGLU `gate + up + down`
+- Per block: attention `qkv + proj` (≈ `4 × n_embd²`) + SwiGLU `gate + up + down`
   (≈ `3 × n_embd × hidden`, `hidden ≈ 8/3·n_embd`) + two RMSNorm gains.
 - Final RMSNorm.
 
 Notable effects of the optional features:
-
-- **GQA** (`n_kv_head < n_head`) shrinks `kv_proj` → fewer params (e.g. `n_kv_head=2` → ~2.39M).
 
 If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions in `README.md`,
 `config.py`, and this file.

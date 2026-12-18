@@ -20,11 +20,6 @@ class Config:
     n_embd: int = 192
     # n_head = how many parallel attention "heads". n_embd must be divisible by it.
     n_head: int = 6
-    # n_kv_head = number of KEY/VALUE heads. With n_kv_head == n_head this is ordinary
-    # multi-head attention. Set it LOWER (must divide n_head) for Grouped-Query Attention:
-    # several query heads share one K/V head, shrinking the KV cache at inference for a small
-    # quality cost. Llama-2-70B, Mistral, Qwen, etc. all do this. Default = plain MHA.
-    n_kv_head: int = 6
     # n_layer = how many transformer blocks are stacked. Depth = reasoning steps.
     n_layer: int = 6
     # dropout = regularization; 0.0 is fine for this tiny dataset.
@@ -165,7 +160,7 @@ def medium() -> Config:
     context; with the BPE tokenizer (cfg.tokenizer="bpe") that reaches even further.
     """
     return Config(
-        n_embd=512, n_head=8, n_kv_head=4, n_layer=8,   # wider + deeper
+        n_embd=512, n_head=8, n_layer=8,                 # wider + deeper
         block_size=256,                                  # longer context
         dtype="bfloat16",                                # half-precision weights -> fits in memory
         use_grad_checkpoint=True,                        # recompute activations -> fits in memory

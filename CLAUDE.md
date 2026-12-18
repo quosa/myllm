@@ -47,7 +47,6 @@ overrides temperature/top_k/top_p), `--quantize` (0=off; 2/3/4/6/8-bit inference
 use with an SFT ckpt), `--ckpt`, `--meta`.
 
 Toggle behavior from `config.py`: `tokenizer` (`"char"`/`"bpe"`) + `bpe_vocab_size`,
-`n_kv_head` (< `n_head` = GQA),
 `use_qk_norm` (RMSNorm Q/K before scoring),
 `ent_*`/`vent_*` (entropy-sampling knobs), `dtype` (`"bfloat16"` to scale up),
 `use_grad_checkpoint` (save memory), `data_url`. `config.medium()` is a ~20-25M scaled preset.

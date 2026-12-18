@@ -21,8 +21,6 @@ textbook GPT, and why each is the modern default:
     injected by *rotating* the Q/K vectors by an angle that depends on the token's position.
   - **RMSNorm** instead of LayerNorm — same idea (rescale each token vector) but cheaper.
   - **SwiGLU** feed-forward instead of a plain GELU MLP — a *gated* activation.
-  - **GQA** (grouped-query attention, optional) — fewer K/V heads than Q heads, which shrinks
-    the KV cache. With n_kv_head == n_head it's ordinary multi-head attention.
   - **KV cache** in generate() — at inference we remember each layer's past Keys/Values so a
     new token costs one forward step over a single token (O(T) per token instead of O(T^2)).
 
@@ -72,17 +70,6 @@ def apply_rope(x, cos, sin):
     return mx.concatenate([x1 * cos - x2 * sin, x2 * cos + x1 * sin], axis=-1)
 
 
-def repeat_kv(x, groups: int):
-    """
-    Grouped-query attention: each K/V head is shared by `groups` query heads. We physically
-    repeat each K/V head `groups` times so the per-head attention math below is unchanged.
-    x: (B, n_kv_head, T, head_dim) -> (B, n_kv_head*groups, T, head_dim).
-    """
-    if groups == 1:
-        return x
-    return mx.repeat(x, groups, axis=1)
-
-
 class CausalSelfAttention(nn.Module):
     """
     Self-attention: the one mechanism that makes a transformer a transformer.
@@ -96,8 +83,6 @@ class CausalSelfAttention(nn.Module):
 
     "Causal" = a mask forces each token to only attend to positions <= its own.
     "Multi-head" = we split C into n_head independent sub-spaces and do the above in each.
-    "Grouped-query" = there can be FEWER K/V heads than Q heads (n_kv_head <= n_head); the K/V
-    heads are shared across groups of query heads, which makes the KV cache smaller.
 
     Position enters here, via RoPE: we rotate Q and K by each token's position before scoring.
 
@@ -108,18 +93,16 @@ class CausalSelfAttention(nn.Module):
     def __init__(self, cfg: Config):
         super().__init__()
         assert cfg.n_embd % cfg.n_head == 0, "n_embd must be divisible by n_head"
-        assert cfg.n_head % cfg.n_kv_head == 0, "n_head must be divisible by n_kv_head"
         self.head_dim = cfg.n_embd // cfg.n_head
         assert self.head_dim % 2 == 0, "head_dim must be even for RoPE"
         self.n_head = cfg.n_head
-        self.n_kv_head = cfg.n_kv_head
-        self.groups = cfg.n_head // cfg.n_kv_head     # how many Q heads share one K/V head
         self.rope_base = cfg.rope_base
 
-        # Separate projections (rather than one fused qkv) because Q and K/V can have different
-        # head counts under GQA: Q gets n_head heads, K and V get n_kv_head heads each.
-        self.q_proj = nn.Linear(cfg.n_embd, cfg.n_head * self.head_dim)
-        self.kv_proj = nn.Linear(cfg.n_embd, 2 * cfg.n_kv_head * self.head_dim)
+        # ONE fused projection makes Q, K and V in a single matmul: (C) -> (3C), i.e. three
+        # C-wide chunks [Q | K | V] side by side. Mathematically identical to three separate
+        # nn.Linear(C, C) layers (their weight matrices are just stacked), but one bigger matmul
+        # is faster than three small ones. Possible because Q, K and V all have n_head heads.
+        self.qkv = nn.Linear(cfg.n_embd, 3 * cfg.n_embd)
         self.proj = nn.Linear(cfg.n_embd, cfg.n_embd)   # output projection, after merging heads
 
         # QK-Norm (optional): an RMSNorm applied to each head's Query and Key vectors before
@@ -142,11 +125,12 @@ class CausalSelfAttention(nn.Module):
         B, T, C = x.shape
         hd = self.head_dim
 
-        # Project, then reshape into heads. Q -> (B, n_head, T, hd); K,V -> (B, n_kv_head, T, hd).
-        q = self.q_proj(x).reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
-        k, v = mx.split(self.kv_proj(x), 2, axis=-1)
-        k = k.reshape(B, T, self.n_kv_head, hd).transpose(0, 2, 1, 3)
-        v = v.reshape(B, T, self.n_kv_head, hd).transpose(0, 2, 1, 3)
+        # Project once, cut into Q, K, V (each (B, T, C)), then split C into heads:
+        # (B, T, C) -> (B, T, n_head, hd) -> (B, n_head, T, hd) so each head is its own "batch".
+        q, k, v = mx.split(self.qkv(x), 3, axis=-1)
+        q = q.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
+        k = k.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
+        v = v.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
 
         # QK-Norm (optional): normalize each head's Q and K *before* RoPE so the rotation acts on
         # already-bounded vectors and the later Q·Kᵀ logits stay in a sane range.
@@ -163,17 +147,13 @@ class CausalSelfAttention(nn.Module):
         k = apply_rope(k, cos, sin)
 
         # KV cache: prepend past Keys/Values so each new token attends to the whole past without
-        # recomputing it. We cache the SMALL (n_kv_head) tensors — that is the GQA memory win.
+        # recomputing it. Each is (B, n_head, T_past, hd).
         if cache is not None:
             past_k, past_v = cache
             k = mx.concatenate([past_k, k], axis=2)
             v = mx.concatenate([past_v, v], axis=2)
         new_cache = (k, v)
         Tk = k.shape[2]                                    # total keys so far = offset + T
-
-        # Expand the K/V heads to match the Q heads, so the per-head attention below lines up.
-        k = repeat_kv(k, self.groups)
-        v = repeat_kv(v, self.groups)
 
         # Attention scores: Q · Kᵀ, scaled by 1/sqrt(head_dim). (B, n_head, T, Tk).
         att = (q @ mx.swapaxes(k, -2, -1)) * (hd ** -0.5)
