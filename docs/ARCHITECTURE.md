@@ -5,7 +5,7 @@ commented and meant to be read directly; this document is the map that ties them
 the reference for every knob. If you only read one source file, read `model.py`.
 
 `myllm` is a small, educational GPT written in Apple's [MLX](https://github.com/ml-explore/mlx).
-It is a ~2024-era transformer (RoPE, RMSNorm, SwiGLU, KV cache, optional GQA) kept
+It is a ~2024-era transformer (RoPE, RMSNorm, GELU (not SwiGLU!), KV cache, optional GQA) kept
 deliberately tiny (~2.7M params by default) so it trains in minutes on an Apple-Silicon laptop.
 Every design choice optimizes for *understanding* over performance.
 
@@ -206,20 +206,18 @@ saved `config`), so sampling rebuilds the exact same architecture.
 learned per-channel gain. Like LayerNorm but with no mean-subtraction and no bias — cheaper, and
 just as effective in practice. Applied **pre-norm**: before each sub-layer, inside the residual.
 
-### 3.5 Feed-forward — SwiGLU (`MLP`)
+### 3.5 Feed-forward — GELU (`MLP`)
 
 After attention mixes information across tokens, the feed-forward network is where each token
-"thinks" on its own. A plain MLP is `fc → GELU → proj`. **SwiGLU** adds a *gate*: a second linear
-runs in parallel and multiplies the activated branch, letting the network suppress or pass
-through each hidden unit per token:
+"thinks" on its own. A plain MLP is `fc → GELU → proj`. **GELU** is a simple up-and-down network
+ with a nonlinearity in the middle:
 
 ```
-hidden = silu(gate(x)) · up(x)        # silu(z) = z · sigmoid(z)
+hidden = gelu(up(x))        # gelu(z) = z · Φ(z)
 out    = down(hidden)
 ```
 
-It uses three matrices instead of two, so the hidden width is shrunk to `~8/3·C` (Llama's trick)
-to keep the parameter count close to a `4·C` plain MLP (`n_embd=192 → hidden=512`).
+The parameter count is `4·C` plain MLP (`n_embd=192 → hidden=512`).
 
 ### 3.7 Transformer block (`Block`)
 
@@ -379,7 +377,7 @@ each group is stored as small ints plus a scale, so a 4-bit model is ~1/6–1/8 
 and decodes faster. A `class_predicate` quantizes only `Linear`/`Embedding` layers whose last
 dimension divides the group size, and the **tied LM
 head comes along for free** — it reuses the now-`QuantizedEmbedding` weight via `as_linear`. To
-keep matrices quantization-friendly at any size, the SwiGLU hidden width is rounded up to a
+keep matrices quantization-friendly at any size, the GELU hidden width is rounded up to a
 multiple of 64 (a no-op at the default `n_embd=192`, where it is already 512). On the default model
 4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories.
 
@@ -555,8 +553,8 @@ The defaults give **~2.68M** parameters. Rough breakdown per the default config
 (`n_embd=192`, `n_layer=6`, `n_head=6`, vocab≈65 for char):
 
 - Token embedding (also the tied LM head): `vocab × n_embd`.
-- Per block: attention `qkv + proj` (≈ `4 × n_embd²`) + SwiGLU `gate + up + down`
-  (≈ `3 × n_embd × hidden`, `hidden ≈ 8/3·n_embd`) + two RMSNorm gains.
+- Per block: attention `qkv + proj` (= `4 × n_embd²`) + GELU `up + down`
+  (= `2 × n_embd × hidden`, `hidden = 4 × n_embd`) + two RMSNorm gains.
 - Final RMSNorm.
 
 Notable effects of the optional features:
@@ -574,8 +572,6 @@ If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions i
 |-----------|------------------|-------------|
 | position | learned position table | **RoPE** (rotate Q/K) |
 | normalization | LayerNorm | **RMSNorm** |
-| feed-forward | GELU MLP | **SwiGLU** |
-| attention | multi-head | multi-head + optional **GQA** |
 | inference | recompute full context each token | **KV cache** (O(T)/token) |
 | training | constant LR, uniform decay | **warmup→cosine LR**, selective decay, `mx.compile` |
 | tokenizer | BPE | char (default) or from-scratch **BPE** |
@@ -594,7 +590,7 @@ Each change is the prevailing default in current open models (Llama, Mistral, Qw
 - **residual stream** — the running `x` that each sub-layer adds into (`x += sublayer(x)`).
 - **causal mask** — prevents a position from attending to the future it's predicting.
 - **KV cache** — stored past Keys/Values that make incremental generation O(T) per token.
-- **RoPE / RMSNorm / SwiGLU / GQA ** — see §3.
+- **RoPE / RMSNorm / GELU / GQA ** — see §3.
 - **warmup / cosine decay** — the LR schedule shape (§4).
 - **perplexity** — `exp(loss)`; intuitively, the model's effective branching factor.
 

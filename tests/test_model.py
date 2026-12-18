@@ -142,9 +142,10 @@ def test_generate_matches_naive_greedy(n_new):
 
 @pytest.mark.skipif(not (os.path.exists("ckpt.npz") and os.path.exists("ckpt.json")),
                     reason="no trained ckpt.npz/ckpt.json (run train.py)")
-# EXPECTED to fail right now: the existing ckpt was trained with GQA (separate q_proj/kv_proj),
-# the model now has one fused `qkv`. Remove this marker after retraining with train.py.
-@pytest.mark.xfail(reason="ckpt.npz predates fused qkv / GQA removal — retrain", raises=ValueError)
+# EXPECTED to fail right now: the existing ckpt was trained with GQA (separate q_proj/kv_proj)
+# and a SwiGLU feed-forward (ffn.gate); the model now has one fused `qkv` and a GELU MLP.
+# Remove this marker after retraining with train.py.
+@pytest.mark.xfail(reason="ckpt.npz predates fused qkv + SwiGLU->GELU — retrain", raises=ValueError)
 def test_trained_checkpoint_still_loads():
     # The tiny random models above can't tell you whether your EXISTING checkpoint still fits
     # the model. This one can: load_weights is strict, so a renamed/removed/reshaped parameter

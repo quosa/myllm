@@ -20,7 +20,6 @@ textbook GPT, and why each is the modern default:
   - **RoPE** (rotary position embeddings) instead of a learned position table. Position is
     injected by *rotating* the Q/K vectors by an angle that depends on the token's position.
   - **RMSNorm** instead of LayerNorm — same idea (rescale each token vector) but cheaper.
-  - **SwiGLU** feed-forward instead of a plain GELU MLP — a *gated* activation.
   - **KV cache** in generate() — at inference we remember each layer's past Keys/Values so a
     new token costs one forward step over a single token (O(T) per token instead of O(T^2)).
 
@@ -176,33 +175,22 @@ class CausalSelfAttention(nn.Module):
 
 class MLP(nn.Module):
     """
-    The per-token feed-forward network — a SwiGLU. After attention has let tokens share
-    information, this is where each token "thinks" on its own.
+    The feed-forward network
 
-    A plain MLP is fc -> GELU -> proj. SwiGLU adds a *gate*: a second linear runs in parallel
-    and multiplies the activated branch, so the network can suppress or pass through each
-    hidden unit per token:
-        hidden = silu(gate(x)) * up(x)          # silu(z) = z * sigmoid(z)
+    A plain MLP is up -> GELU -> down:
+        hidden = GELU(up(x))
         out    = down(hidden)
-    Three matrices instead of two, so we shrink the hidden width to ~8/3·C (Llama's trick) to
-    keep the parameter count about the same as a 4·C plain MLP.
     """
 
     def __init__(self, cfg: Config):
         super().__init__()
-        hidden = int(8 * cfg.n_embd / 3)        # e.g. n_embd=192 -> 512; ~ a 4x MLP's param count
-        # Round the hidden width UP to a multiple of 64. Real models do this (Llama rounds to a
-        # multiple of 256) for two reasons: nicer GPU tiling, and — relevant here — 4-bit
-        # quantization (sample.py --quantize) requires each matrix's last dim to be divisible by
-        # the quantization group size (64). At the default n_embd=192 this is a no-op (512 already).
-        hidden = ((hidden + 63) // 64) * 64
-        self.gate = nn.Linear(cfg.n_embd, hidden)   # the branch that gets the nonlinearity
-        self.up = nn.Linear(cfg.n_embd, hidden)     # the branch that gates it
+        hidden = 4 * cfg.n_embd                     # 4x expansion
+        self.up = nn.Linear(cfg.n_embd, hidden)     # up to 4x model width
         self.down = nn.Linear(hidden, cfg.n_embd)   # back down to model width
         self.dropout = nn.Dropout(cfg.dropout)
 
     def __call__(self, x):
-        x = nn.silu(self.gate(x)) * self.up(x)
+        x = nn.gelu(self.up(x))
         return self.dropout(self.down(x))
 
 
@@ -214,7 +202,7 @@ class Block(nn.Module):
         x = x + feedforward(rmsnorm(x))
     The residual `x +` lets gradients flow straight through, so you can stack many blocks.
     RMSNorm keeps each token vector at a sane scale before each sub-layer ("pre-norm").
-    The feed-forward is a dense SwiGLU (MLP)
+    The feed-forward is a dense GELU (MLP)
     """
 
     def __init__(self, cfg: Config):

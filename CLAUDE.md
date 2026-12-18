@@ -10,8 +10,7 @@ Optimize every change for **readability and pedagogy over performance or clevern
 comments are the product; keep them accurate and plain.
 
 Architecturally it's a ~2024-era transformer: **RoPE** position encoding, **RMSNorm**,
-**SwiGLU** feed-forward, a **KV cache** at inference, and config-gated **GQA** (grouped-query
-attention). Tokenizer is char-level by default with an
+**GELU** feed-forward, a **KV cache** at inference. Tokenizer is char-level by default with an
 optional from-scratch **BPE** (`bpe.py`). Training uses `mx.compile`, a warmup→cosine LR
 schedule, and decoupled weight decay on matrices only.
 
@@ -62,7 +61,7 @@ for real prose/code.
 
 Full end-to-end reference (math, every module, config table, training/sampling internals):
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Keep it in sync when you change architecture or
-config. A reveal.js slide deck lives at `docs/presentation.html`.
+config.
 
 ## Layout (read in this order to understand it)
 
