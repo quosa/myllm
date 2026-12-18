@@ -211,14 +211,6 @@ saved `config`), so sampling rebuilds the exact same architecture.
   logits can't blow up — a cheap stability win that lets you push the learning rate higher without
   divergence. Q and K get their own learnable gains (two `RMSNorm` modules), adding a handful of
   params. Now standard in many 2024-25 models.
-- **Softmax-off-by-one** (`use_softmax1`, a.k.a. *softmax1* / *quiet attention*). Add a phantom
-  `+1` to the softmax denominator — `softmax1(x)_i = exp(x_i) / (1 + Σ exp(x_j))` — as if there
-  were one extra logit pinned at 0. A normal softmax forces every attention row to sum to exactly
-  1, so a token must spend all its attention somewhere even when nothing is relevant; that pressure
-  surfaces as a few giant outlier activations (bad for quantization). The `+1` lets a row sum to
-  **less than 1**, i.e. attend to "nothing" — which is also how *attention sinks* form. Implemented
-  as `softmax_off_by_one` (numerically stable: the phantom logit 0 is folded into the row-max).
-  Zero extra params.
 
 ### 3.4 RMSNorm
 
@@ -401,8 +393,7 @@ dimension divides the group size, and the **tied LM
 head comes along for free** — it reuses the now-`QuantizedEmbedding` weight via `as_linear`. To
 keep matrices quantization-friendly at any size, the SwiGLU hidden width is rounded up to a
 multiple of 64 (a no-op at the default `n_embd=192`, where it is already 512). On the default model
-4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories — and `use_softmax1`
-helps here, since the outlier activations it suppresses are exactly what make quantization lossy.
+4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories.
 
 ### Entropy-based ("entropix") sampling
 
@@ -503,7 +494,6 @@ story of LLM scaling in miniature.
 | `dropout` | 0.1 | regularization |
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
 | `use_qk_norm` | False | RMSNorm Q and K per head before scoring (§3.3) — stability win |
-| `use_softmax1` | False | softmax-off-by-one: let attention rows sum to <1 (§3.3) |
 | `dtype` | "float32" | weight/compute precision; `"bfloat16"` ~halves memory to fit a bigger model (§4) |
 | `use_grad_checkpoint` | False | recompute block activations in backward to save memory (§4) |
 

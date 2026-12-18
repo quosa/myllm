@@ -41,11 +41,6 @@ class Config:
     # attention logits, which stops them blowing up and lets you train at a higher learning
     # rate without divergence. Cheap stability win; off by default to keep the base model plain.
     use_qk_norm: bool = False
-    # use_softmax1: the "softmax-off-by-one" / quiet-attention tweak — add a phantom +1 to the
-    # softmax denominator so every attention row is free to sum to LESS than 1, i.e. a token can
-    # attend to "nothing". This drains the huge outlier activations that otherwise appear in a
-    # few channels (which makes the model easier to quantize) and is how "attention sinks" form.
-    use_softmax1: bool = False
 
     # --- scaling knobs (train a BIGGER model on the same laptop) ------------
     # dtype: the precision weights and compute use. "float32" is the safe default; "bfloat16"

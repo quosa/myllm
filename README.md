@@ -137,7 +137,7 @@ Everything is in `config.py`.
 - **Grouped-query attention.** Set `n_kv_head` below `n_head` (must divide it) to shrink the
   KV cache.
 - **Attention tweaks (recent papers).** `use_qk_norm` (RMSNorm Q/K before scoring — training
-  stability) and `use_softmax1` (softmax-off-by-one, so a token can attend to "nothing").
+  stability).
 - **Scale it up.** `dtype = "bfloat16"` (half-precision weights) and `use_grad_checkpoint = True`
   (recompute activations in backward) let a much bigger model fit on the laptop. `config.medium()`
   is a ready ~20-25M-param preset that turns both on — swap the last line of `config.py` to

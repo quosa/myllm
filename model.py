@@ -83,25 +83,6 @@ def repeat_kv(x, groups: int):
     return mx.repeat(x, groups, axis=1)
 
 
-def softmax_off_by_one(att, axis=-1):
-    """
-    "Softmax off by one" (a.k.a. softmax1 / quiet attention): like a normal softmax but with a
-    phantom +1 added to the denominator, as if there were one extra logit pinned at 0:
-        softmax1(x)_i = exp(x_i) / (1 + sum_j exp(x_j))
-    Ordinary softmax forces each attention row to sum to exactly 1, so a token MUST distribute
-    all its attention somewhere even when nothing is relevant; that pressure shows up as a few
-    enormous outlier activations. The +1 is an escape hatch: a row may now sum to less than 1,
-    letting a token attend to "nothing". We compute it the numerically-stable way — subtract the
-    row max `m` (and note the phantom logit 0 must be in that max, hence `maximum(m, 0)`), so the
-    phantom term `exp(0)` becomes `exp(-m)` in the denominator.
-    """
-    m = mx.max(att, axis=axis, keepdims=True)
-    m = mx.maximum(m, 0.0)                          # the phantom logit is 0, so the max is >= 0
-    e = mx.exp(att - m)                             # masked positions were -inf -> exp(...) = 0
-    denom = mx.exp(-m) + mx.sum(e, axis=axis, keepdims=True)   # the "+1", shifted by -m
-    return e / denom
-
-
 class CausalSelfAttention(nn.Module):
     """
     Self-attention: the one mechanism that makes a transformer a transformer.
@@ -134,7 +115,6 @@ class CausalSelfAttention(nn.Module):
         self.n_kv_head = cfg.n_kv_head
         self.groups = cfg.n_head // cfg.n_kv_head     # how many Q heads share one K/V head
         self.rope_base = cfg.rope_base
-        self.use_softmax1 = cfg.use_softmax1
 
         # Separate projections (rather than one fused qkv) because Q and K/V can have different
         # head counts under GQA: Q gets n_head heads, K and V get n_kv_head heads each.
@@ -206,8 +186,7 @@ class CausalSelfAttention(nn.Module):
         mask = k_pos <= q_pos                              # (T, Tk) True where attending is OK
         att = mx.where(mask, att, float("-inf"))          # block the future with -inf
         # Normalize each row to attention weights. The default softmax forces the row to sum to 1;
-        # softmax_off_by_one lets it sum to less, so a token can attend to "nothing" (see config).
-        att = softmax_off_by_one(att, axis=-1) if self.use_softmax1 else mx.softmax(att, axis=-1)
+        att = mx.softmax(att, axis=-1)
         att = self.attn_dropout(att)
 
         y = att @ v                                        # (B, n_head, T, hd)
