@@ -11,7 +11,7 @@ comments are the product; keep them accurate and plain.
 
 Architecturally it's a ~2024-era transformer: **RoPE** position encoding, **RMSNorm**,
 **SwiGLU** feed-forward, a **KV cache** at inference, and config-gated **GQA** (grouped-query
-attention) and **MoE** (mixture of experts). Tokenizer is char-level by default with an
+attention). Tokenizer is char-level by default with an
 optional from-scratch **BPE** (`bpe.py`). Training uses `mx.compile`, a warmup→cosine LR
 schedule, and decoupled weight decay on matrices only.
 
@@ -47,7 +47,7 @@ overrides temperature/top_k/top_p), `--quantize` (0=off; 2/3/4/6/8-bit inference
 use with an SFT ckpt), `--ckpt`, `--meta`.
 
 Toggle behavior from `config.py`: `tokenizer` (`"char"`/`"bpe"`) + `bpe_vocab_size`,
-`use_moe`/`n_experts`/`n_experts_per_tok`, `n_kv_head` (< `n_head` = GQA),
+`n_kv_head` (< `n_head` = GQA),
 `use_qk_norm` (RMSNorm Q/K before scoring), `use_softmax1` (softmax-off-by-one attention),
 `ent_*`/`vent_*` (entropy-sampling knobs), `dtype` (`"bfloat16"` to scale up),
 `use_grad_checkpoint` (save memory), `data_url`. `config.medium()` is a ~20-25M scaled preset.
@@ -71,7 +71,7 @@ config. A reveal.js slide deck lives at `docs/presentation.html`.
 |-------------|------|
 | `data.py`   | tokenizers (`CharTokenizer`, dispatch to `bpe`) + `get_batch` window sampler + save/load. |
 | `bpe.py`    | from-scratch byte-level BPE tokenizer (minbpe-style). Used when `config.tokenizer="bpe"`. |
-| `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE/GQA) → `MLP`/`MoE` → `Block` → `GPT`. |
+| `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE/GQA) → `MLP` → `Block` → `GPT`. |
 | `train.py`  | pretraining loop (`mx.compile`, warmup→cosine LR, masked weight decay), `estimate_loss`, save. |
 | `sft.py`    | post-training: instruction-tune the base ckpt with **loss-masked** (instruction,response) pairs synthesized from the corpus. |
 | `sample.py` | autoregressive generation (top-k/top-p/rep-penalty); `-i` REPL, `--chat` instruction mode. |

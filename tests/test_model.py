@@ -10,6 +10,7 @@ change GPT's constructor or its return value (e.g. drop the KV cache so it no lo
 `caches`), fix it in ONE place here instead of in every test.
 """
 import math
+import os
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -135,3 +136,18 @@ def test_generate_matches_naive_greedy(n_new):
     fast = model.generate(prompt, max_new_tokens=n_new, temperature=1.0, top_k=1)
     slow = greedy_reference(model, prompt, n_new)
     assert fast.tolist() == slow.tolist()
+
+
+# --- the real trained checkpoint ----------------------------------------------------------------
+
+@pytest.mark.skipif(not (os.path.exists("ckpt.npz") and os.path.exists("ckpt.json")),
+                    reason="no trained ckpt.npz/ckpt.json (run train.py)")
+def test_trained_checkpoint_still_loads():
+    # The tiny random models above can't tell you whether your EXISTING checkpoint still fits
+    # the model. This one can: load_weights is strict, so a renamed/removed/reshaped parameter
+    # fails here. If you change the architecture on purpose (e.g. swap RoPE for a learned
+    # position table), this failing is expected — retrain with train.py.
+    from sample import load_model
+    model, encode, decode = load_model("ckpt.npz", "ckpt.json")
+    out = model.generate(mx.array([encode("Once upon a time")]), max_new_tokens=20, top_k=1)
+    assert len(decode(out[0].tolist())) > len("Once upon a time")

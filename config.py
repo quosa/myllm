@@ -6,7 +6,7 @@ on Apple-Silicon (MLX runs on the GPU via unified memory — no device juggling 
 Raise the model-size numbers to make it smarter (and slower). That trade-off is the whole
 story of LLM scaling, in miniature.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 
 @dataclass
@@ -58,18 +58,6 @@ class Config:
     # them (see model.GPT.__call__). Trades ~30% more compute for a big drop in memory — the lever
     # that lets a deep model train without running out of room. No effect at inference.
     use_grad_checkpoint: bool = False
-
-    # --- mixture of experts (MoE) -------------------------------------------
-    # When use_moe is True, each block's feed-forward becomes a SPARSE mixture of experts:
-    # `n_experts` separate SwiGLU networks plus a tiny router that sends each token to its top
-    # `n_experts_per_tok`. You get many experts' worth of parameters but pay (roughly) the
-    # compute of only a few per token. Off by default — the dense SwiGLU is simpler to read.
-    use_moe: bool = False
-    n_experts: int = 4
-    n_experts_per_tok: int = 2
-    # Load-balancing aux loss weight: nudges the router to spread tokens across all experts
-    # instead of collapsing onto one favorite. Added to the training loss only when use_moe.
-    moe_aux_coef: float = 0.01
 
     # --- entropy-based ("entropix") sampling --------------------------------
     # An alternative to fixed temperature/top-k/top-p (sample.py --entropy). At each step we
@@ -157,6 +145,17 @@ class Config:
     ckpt_path: str = "ckpt.npz"         # trained weights
     meta_path: str = "ckpt.json"        # vocab + config, so sample.py can rebuild both
     seed: int = 1337
+
+
+def from_saved(d: dict) -> Config:
+    """
+    Rebuild a Config from the dict saved in a checkpoint's .json sidecar. Keys this Config no
+    longer has (a knob that was removed after the checkpoint was trained, e.g. the old MoE
+    settings) are dropped instead of crashing — as long as the weights still fit the model,
+    an old checkpoint keeps loading.
+    """
+    known = {f.name for f in fields(Config)}
+    return Config(**{k: v for k, v in d.items() if k in known})
 
 
 def medium() -> Config:

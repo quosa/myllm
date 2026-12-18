@@ -23,8 +23,6 @@ textbook GPT, and why each is the modern default:
   - **SwiGLU** feed-forward instead of a plain GELU MLP — a *gated* activation.
   - **GQA** (grouped-query attention, optional) — fewer K/V heads than Q heads, which shrinks
     the KV cache. With n_kv_head == n_head it's ordinary multi-head attention.
-  - **MoE** (mixture of experts, optional) — replace the single feed-forward with several
-    experts + a router that picks a couple per token.
   - **KV cache** in generate() — at inference we remember each layer's past Keys/Values so a
     new token costs one forward step over a single token (O(T) per token instead of O(T^2)).
 
@@ -249,71 +247,6 @@ class MLP(nn.Module):
         return self.dropout(self.down(x))
 
 
-class MoE(nn.Module):
-    """
-    A sparse Mixture-of-Experts feed-forward — the drop-in replacement for MLP when
-    cfg.use_moe is True.
-
-    Instead of one SwiGLU, we have `n_experts` of them plus a tiny `router` (a single Linear).
-    For each token the router scores every expert; we keep the top `k = n_experts_per_tok`,
-    softmax those scores into weights, and the token's output is the weighted sum of just those
-    experts. So the model holds many experts' worth of *parameters* but each token only "uses"
-    a few — capacity without proportional compute. (This is the idea behind Mixtral, etc.)
-
-    Two things make MoE actually work:
-      1. top-k routing (here), and
-      2. a load-balancing auxiliary loss (returned alongside the output) that punishes the
-         router for dumping every token on one expert — otherwise it collapses to a favorite
-         and the others never learn.
-
-    PEDAGOGICAL SIMPLIFICATION: for clarity we run *every* token through *every* expert and
-    then zero out the ones a token didn't pick. That throws away MoE's compute savings (a real
-    implementation gathers only the routed tokens per expert), but it keeps the routing math
-    readable and is harmless on a tiny model.
-    """
-
-    def __init__(self, cfg: Config):
-        super().__init__()
-        self.n_experts = cfg.n_experts
-        self.k = cfg.n_experts_per_tok
-        self.router = nn.Linear(cfg.n_embd, cfg.n_experts)        # token -> a score per expert
-        self.experts = [MLP(cfg) for _ in range(cfg.n_experts)]   # each expert is a SwiGLU
-
-    def __call__(self, x):
-        B, T, C = x.shape
-        x = x.reshape(-1, C)                       # (N, C) — treat every token independently
-        N = x.shape[0]
-
-        logits = self.router(x)                    # (N, E) router score for each expert
-        probs = mx.softmax(logits, axis=-1)        # (N, E) full distribution (used by aux loss)
-
-        # Pick the top-k experts per token and re-softmax just those scores into mixing weights.
-        order = mx.argsort(-logits, axis=-1)       # experts sorted best-first, (N, E)
-        top_idx = order[:, : self.k]               # (N, k) the chosen experts' ids
-        top_logits = mx.take_along_axis(logits, top_idx, axis=-1)   # (N, k)
-        top_w = mx.softmax(top_logits, axis=-1)    # (N, k) weights that sum to 1 per token
-
-        # Run each expert over all tokens and add in its contribution, weighted by how much
-        # (if at all) each token routed to it.
-        out = mx.zeros_like(x)
-        for e in range(self.n_experts):
-            chosen = (top_idx == e)                                 # (N, k) bool
-            weight = mx.sum(mx.where(chosen, top_w, 0.0), axis=-1)  # (N,) 0 if token didn't pick e
-            out = out + self.experts[e](x) * weight[:, None]
-
-        # Load-balancing aux loss (Switch-Transformer style): f = fraction of tokens that chose
-        # each expert; P = mean router probability for each expert. Their dot product is
-        # minimized when both are uniform, i.e. when load is spread evenly.
-        membership = mx.max(
-            (top_idx[..., None] == mx.arange(self.n_experts)).astype(mx.float32), axis=1
-        )                                          # (N, E) 1 if expert e is in the token's top-k
-        f = membership.mean(axis=0)                # (E,) fraction of tokens choosing each expert
-        P = probs.mean(axis=0)                     # (E,) mean router prob per expert
-        aux = self.n_experts * mx.sum(f * P)
-
-        return out.reshape(B, T, C), aux
-
-
 class Block(nn.Module):
     """
     One transformer block = attention + feed-forward, each preceded by an RMSNorm and wrapped
@@ -322,7 +255,7 @@ class Block(nn.Module):
         x = x + feedforward(rmsnorm(x))
     The residual `x +` lets gradients flow straight through, so you can stack many blocks.
     RMSNorm keeps each token vector at a sane scale before each sub-layer ("pre-norm").
-    The feed-forward is a dense SwiGLU (MLP) by default, or a sparse MoE if cfg.use_moe.
+    The feed-forward is a dense SwiGLU (MLP)
     """
 
     def __init__(self, cfg: Config):
@@ -332,19 +265,14 @@ class Block(nn.Module):
         self.ln1 = nn.RMSNorm(cfg.n_embd)
         self.attn = CausalSelfAttention(cfg)
         self.ln2 = nn.RMSNorm(cfg.n_embd)
-        self.ffn = MoE(cfg) if cfg.use_moe else MLP(cfg)
+        self.ffn = MLP(cfg)
 
     def __call__(self, x, cache=None):
         h, cache = self.attn(self.ln1(x), cache)
         x = x + h
         ff = self.ffn(self.ln2(x))
-        # MoE returns (output, aux_loss); the dense MLP returns just the output.
-        if isinstance(ff, tuple):
-            ff, aux = ff
-        else:
-            ff, aux = ff, mx.array(0.0)
         x = x + ff
-        return x, cache, aux
+        return x, cache
 
 
 class GPT(nn.Module):
@@ -422,7 +350,6 @@ class GPT(nn.Module):
         if caches is None:                                 # training / first step: empty caches
             caches = [None] * len(self.blocks)
         new_caches = []
-        aux_total = mx.array(0.0)                          # accumulates MoE load-balancing loss
         for block, cache in zip(self.blocks, caches):      # the deep stack of reasoning
             if self.cfg.use_grad_checkpoint and self.training:
                 # Gradient checkpointing: don't keep this block's internal activations around for
@@ -430,11 +357,10 @@ class GPT(nn.Module):
                 # much less memory, which is what lets a deeper/wider model fit on the laptop.
                 # `nn.utils.checkpoint` (not bare `mx.checkpoint`) so grads still reach the block's
                 # parameters. Only worthwhile while training; at inference there is no backward.
-                x, cache, aux = nn.utils.checkpoint(block)(x, cache)
+                x, cache = nn.utils.checkpoint(block)(x, cache)
             else:
-                x, cache, aux = block(x, cache)
+                x, cache = block(x, cache)
             new_caches.append(cache)
-            aux_total = aux_total + aux
         x = self.ln_f(x)
         # Tied LM head: (B, T, C) -> (B, T, vocab) next-token scores.
         logits = self.token_emb.as_linear(x)
@@ -442,7 +368,7 @@ class GPT(nn.Module):
         loss = None
         if targets is not None:
             # Cross-entropy at every position: how surprised the model was by the true next
-            # token, averaged. Plus the MoE aux loss (zero unless use_moe is on). We upcast the
+            # token, averaged. We upcast the
             # logits to float32 first: under bfloat16 training (cfg.dtype) the softmax + log inside
             # cross-entropy are the one spot where low precision bites, so we compute the loss in
             # full precision while the rest of the network stays in bf16.
@@ -451,7 +377,6 @@ class GPT(nn.Module):
                 targets.reshape(-1),
                 reduction="mean",
             )
-            loss = loss + self.cfg.moe_aux_coef * aux_total
         return logits, loss, new_caches
 
     # --- sampling helpers --------------------------------------------------------------------

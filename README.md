@@ -121,7 +121,7 @@ comment at the top of `vision.py`.
 | `vision.py` | multimodal demo: synthetic shape images, `PatchEmbed` (image→vectors), and the captioning model |
 | `train_mm.py`| trains the image→caption model from scratch (loss-masked captions, like SFT) |
 | `sample_mm.py`| captions fresh random images, drawn in color in the terminal |
-| `config.py` | one place for all hyperparameters (model size, lr, tokenizer, MoE/GQA toggles, etc.) |
+| `config.py` | one place for all hyperparameters (model size, lr, tokenizer, GQA toggles, etc.) |
 
 ## Knobs to play with
 
@@ -136,8 +136,6 @@ Everything is in `config.py`.
   than Shakespeare.
 - **Grouped-query attention.** Set `n_kv_head` below `n_head` (must divide it) to shrink the
   KV cache.
-- **Mixture of experts.** Set `use_moe = True` (with `n_experts`, `n_experts_per_tok`) to make
-  each block's feed-forward a sparse MoE.
 - **Attention tweaks (recent papers).** `use_qk_norm` (RMSNorm Q/K before scoring — training
   stability) and `use_softmax1` (softmax-off-by-one, so a token can attend to "nothing").
 - **Scale it up.** `dtype = "bfloat16"` (half-precision weights) and `use_grad_checkpoint = True`

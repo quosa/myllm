@@ -15,7 +15,7 @@ import json
 
 import numpy as np
 
-from config import Config
+from config import from_saved
 from data import load_tokenizer
 from vision import (CaptionModel, make_image, ascii_image, caption_for, SHAPES, COLOR_NAMES)
 
@@ -25,7 +25,7 @@ def load_caption_model(ckpt_path: str, meta_path: str):
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
     tokenizer = load_tokenizer(meta["tokenizer"])
-    cfg = Config(**meta["config"])
+    cfg = from_saved(meta["config"])
     model = CaptionModel(cfg, vocab_size=tokenizer.vocab_size)
     model.load_weights(ckpt_path)
     model.eval()

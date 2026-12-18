@@ -21,7 +21,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten
 
-from config import Config
+from config import from_saved
 from data import load_tokenizer
 from model import GPT
 from sft import PROMPT_TEMPLATE, EOT      # instruction template + stop marker, for --chat mode
@@ -39,7 +39,7 @@ def quantize_model(model, bits: int, group_size: int):
     (and zero-point), so a 4-bit model is ~1/8 the size of float32 and decodes faster.
 
     We only quantize Linear/Embedding layers whose last dimension divides evenly into the group
-    size — that skips tiny oddballs like the MoE router (which would error and isn't worth it).
+    size.
     The tied LM head comes along for free: it reuses the now-quantized token-embedding weight.
     """
     def can_quantize(_path, module):
@@ -55,7 +55,7 @@ def load_model(ckpt_path: str, meta_path: str, quantize: int = 0, q_group_size: 
     # Rebuild whichever tokenizer was used at train time (char vocab or BPE merges).
     tokenizer = load_tokenizer(meta["tokenizer"])
 
-    cfg = Config(**meta["config"])
+    cfg = from_saved(meta["config"])
     model = GPT(cfg, vocab_size=tokenizer.vocab_size)
     model.load_weights(ckpt_path)
     if quantize:

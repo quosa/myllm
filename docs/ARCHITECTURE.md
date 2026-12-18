@@ -5,7 +5,7 @@ commented and meant to be read directly; this document is the map that ties them
 the reference for every knob. If you only read one source file, read `model.py`.
 
 `myllm` is a small, educational GPT written in Apple's [MLX](https://github.com/ml-explore/mlx).
-It is a ~2024-era transformer (RoPE, RMSNorm, SwiGLU, KV cache, optional GQA and MoE) kept
+It is a ~2024-era transformer (RoPE, RMSNorm, SwiGLU, KV cache, optional GQA) kept
 deliberately tiny (~2.7M params by default) so it trains in minutes on an Apple-Silicon laptop.
 Every design choice optimizes for *understanding* over performance.
 
@@ -241,29 +241,6 @@ out    = down(hidden)
 It uses three matrices instead of two, so the hidden width is shrunk to `~8/3·C` (Llama's trick)
 to keep the parameter count close to a `4·C` plain MLP (`n_embd=192 → hidden=512`).
 
-### 3.6 Mixture of experts — MoE (optional)
-
-Set `use_moe = True` and each block's feed-forward becomes a **sparse MoE**: `n_experts` separate
-SwiGLU networks plus a tiny **router** (one Linear). For each token the router scores every
-expert; the top `n_experts_per_tok` (`k`) are kept, their scores softmaxed into mixing weights,
-and the token's output is the weighted sum of just those experts. The model holds many experts'
-worth of *parameters* but each token only uses a few — capacity without proportional compute
-(the idea behind Mixtral).
-
-Two things make it work, both in `MoE.__call__`:
-
-- **Top-k routing.** `argsort` the router logits, take the top `k`, re-softmax.
-- **Load-balancing auxiliary loss.** Without it the router collapses onto one favorite expert and
-  the rest never learn. The Switch-Transformer aux loss `E · Σ(f_e · P_e)` — where `f_e` is the
-  fraction of tokens choosing expert `e` and `P_e` is the mean router probability for it — is
-  minimized when load is spread evenly. It is returned from the block and added to the training
-  loss, scaled by `moe_aux_coef`.
-
-> **Pedagogical simplification:** for clarity the implementation runs *every* token through
-> *every* expert and then zeros out the ones a token didn't pick. That discards MoE's compute
-> savings (a real implementation gathers only the routed tokens per expert) but keeps the routing
-> math readable, and is harmless on a tiny model. This is called out in the code.
-
 ### 3.7 Transformer block (`Block`)
 
 ```
@@ -273,8 +250,7 @@ x = x + feedforward(rmsnorm(x))
 
 The residual `x +` lets gradients flow straight through, so many blocks stack without the signal
 vanishing. RMSNorm keeps each token vector at a sane scale before each sub-layer. The
-feed-forward is a dense `MLP` by default, or `MoE` if `use_moe`. The block also threads the KV
-cache through attention and returns the MoE aux loss (0 for the dense path).
+feed-forward is a dense `MLP`.
 
 ### 3.8 The full model (`GPT`)
 
@@ -285,7 +261,7 @@ Embedding → `n_layer` blocks → final RMSNorm → LM head.
   the way out. This saves parameters and tends to help. There is deliberately **no separate
   `lm_head` weight** to keep in sync.
 - **Loss.** Cross-entropy at every position between the predicted next-token distribution and the
-  true next token, averaged. Plus the MoE aux loss (0 unless `use_moe`).
+  true next token, averaged.
 - **Initialization (`_init_weights`).** GPT-2 recipe: normal, std 0.02. The output projection of
   each residual sub-layer (attention's `proj` and the feed-forward's `down`) is additionally
   scaled by `1/√(2·n_layer)` so the residual stream's variance doesn't grow with depth —
@@ -421,7 +397,7 @@ Then a token is **sampled** (not argmaxed) from the surviving logits via
 MLX's `nn.quantize`. Each weight matrix is split into groups of `--q_group_size` (64) columns;
 each group is stored as small ints plus a scale, so a 4-bit model is ~1/6–1/8 the size of float32
 and decodes faster. A `class_predicate` quantizes only `Linear`/`Embedding` layers whose last
-dimension divides the group size (this skips tiny oddballs like the MoE router), and the **tied LM
+dimension divides the group size, and the **tied LM
 head comes along for free** — it reuses the now-`QuantizedEmbedding` weight via `as_linear`. To
 keep matrices quantization-friendly at any size, the SwiGLU hidden width is rounded up to a
 multiple of 64 (a no-op at the default `n_embd=192`, where it is already 512). On the default model
@@ -535,15 +511,6 @@ story of LLM scaling in miniature.
 > bf16 + grad-checkpoint + QK-Norm). Swap the last line of `config.py` to `config = medium()` to
 > train it; expect it to take much longer than the default ~7 min.
 
-### Mixture of experts
-
-| field | default | meaning |
-|-------|---------|---------|
-| `use_moe` | False | replace each block's FFN with a sparse MoE |
-| `n_experts` | 4 | number of expert networks per block |
-| `n_experts_per_tok` | 2 | experts each token is routed to (top-k) |
-| `moe_aux_coef` | 0.01 | weight of the load-balancing aux loss |
-
 ### Training
 
 | field | default | meaning |
@@ -618,8 +585,6 @@ The defaults give **~2.68M** parameters. Rough breakdown per the default config
 Notable effects of the optional features:
 
 - **GQA** (`n_kv_head < n_head`) shrinks `kv_proj` → fewer params (e.g. `n_kv_head=2` → ~2.39M).
-- **MoE** multiplies the feed-forward parameters by `n_experts` (e.g. 4 experts → ~8.0M params)
-  while keeping per-token compute near `n_experts_per_tok` experts.
 
 If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions in `README.md`,
 `config.py`, and this file.
@@ -634,7 +599,7 @@ If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions i
 |-----------|------------------|-------------|
 | position | learned position table | **RoPE** (rotate Q/K) |
 | normalization | LayerNorm | **RMSNorm** |
-| feed-forward | GELU MLP | **SwiGLU** (+ optional **MoE**) |
+| feed-forward | GELU MLP | **SwiGLU** |
 | attention | multi-head | multi-head + optional **GQA** |
 | inference | recompute full context each token | **KV cache** (O(T)/token) |
 | training | constant LR, uniform decay | **warmup→cosine LR**, selective decay, `mx.compile` |
@@ -654,7 +619,7 @@ Each change is the prevailing default in current open models (Llama, Mistral, Qw
 - **residual stream** — the running `x` that each sub-layer adds into (`x += sublayer(x)`).
 - **causal mask** — prevents a position from attending to the future it's predicting.
 - **KV cache** — stored past Keys/Values that make incremental generation O(T) per token.
-- **RoPE / RMSNorm / SwiGLU / GQA / MoE** — see §3.
+- **RoPE / RMSNorm / SwiGLU / GQA ** — see §3.
 - **warmup / cosine decay** — the LR schedule shape (§4).
 - **perplexity** — `exp(loss)`; intuitively, the model's effective branching factor.
 
@@ -667,4 +632,4 @@ Each change is the prevailing default in current open models (Llama, Mistral, Qw
 
 - An attention-weight **heatmap** visualizer.
 - A hand-written **autograd** engine (`tensor.py`, micrograd-style) to demystify backprop.
-- A true sparse MoE dispatch; preference tuning (DPO) after the SFT in §6; a larger model.
+
