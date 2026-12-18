@@ -70,22 +70,25 @@ def build_decay_mask(params):
     }
 
 
-def main():
-    mx.random.seed(config.seed)
-
-    train_data, val_data, tokenizer = load_data()
-    model = GPT(config, tokenizer.vocab_size)
+def build_model(vocab_size: int):
+    """Construct the GPT for `config`, in `config.dtype`, with its (lazy) weights materialized."""
+    model = GPT(config, vocab_size)
     # Optionally cast the whole model to bfloat16 (config.dtype). Done right after init, before the
     # optimizer captures any state, so weights AND optimizer moments live in the chosen precision.
     if config.dtype != "float32":
         dt = getattr(mx, config.dtype)
         model.update(tree_map(lambda p: p.astype(dt), model.parameters()))
     mx.eval(model.parameters())               # actually allocate/init the (lazy) weights
-    print(f"model parameters: {model.num_params()/1e6:.2f}M  (dtype={config.dtype})")
+    return model
 
+
+def build_optimizer():
+    """AdamW driven by the warmup -> cosine learning-rate schedule."""
     # Learning-rate schedule: linearly WARM UP from 0 over the first `warmup_iters` steps (so
     # early, half-random gradients don't blow things up), then COSINE-DECAY down to `min_lr`
     # over the rest. join_schedules stitches the two together at the warmup boundary.
+    # (The cosine phase needs at least one step, or MLX's cosine_decay divides by zero.)
+    assert config.warmup_iters < config.max_iters, "warmup_iters must be smaller than max_iters"
     warmup = optim.linear_schedule(0.0, config.learning_rate, config.warmup_iters)
     cosine = optim.cosine_decay(config.learning_rate,
                                 config.max_iters - config.warmup_iters, config.min_lr)
@@ -94,6 +97,15 @@ def main():
     # AdamW with its built-in weight_decay turned OFF — we apply decoupled decay ourselves
     # below so we can restrict it to the weight matrices (see build_decay_mask).
     optimizer = optim.AdamW(learning_rate=lr_schedule, weight_decay=0.0)
+    return optimizer
+
+
+def make_train_step(model, optimizer):
+    """
+    Build the compiled training step. Returns (step, state): call `step(x, y)` to get the loss
+    (lazily), then `mx.eval(state)` to actually run it and materialize the new weights.
+    (profile_train.py reuses this, so what it times is exactly what train.py runs.)
+    """
     decay_mask = build_decay_mask(model.parameters())
 
     # Returns (loss, grads) in one shot, differentiating w.r.t. the model's parameters.
@@ -131,6 +143,18 @@ def main():
                    for name, w in tree_flatten(model.parameters())]
         model.update(tree_unflatten(decayed))
         return loss
+
+    return step, state
+
+
+def main():
+    mx.random.seed(config.seed)
+
+    train_data, val_data, tokenizer = load_data()
+    model = build_model(tokenizer.vocab_size)
+    print(f"model parameters: {model.num_params()/1e6:.2f}M  (dtype={config.dtype})")
+    optimizer = build_optimizer()
+    step, state = make_train_step(model, optimizer)
 
     for it in range(config.max_iters + 1):
         # Periodically report how we're doing on both splits. The leading "\r" overwrites the

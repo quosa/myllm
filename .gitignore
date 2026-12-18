@@ -14,3 +14,6 @@ tinystories.txt
 # HF downloads (hf.py on other branches) and personal notes
 hf_models/
 jku/
+
+# Metal GPU captures from profile_train.py --capture (several GB each)
+*.gputrace

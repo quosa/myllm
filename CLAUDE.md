@@ -32,6 +32,7 @@ python train.py                      # pretrain (5000 iters, ~5 min), saves ckpt
 python sample.py --prompt "Once upon a time"   # one-shot generation from the checkpoint
 python sample.py -i                  # interactive: load once, loop prompts, stream output
 pytest                               # test suite (~1 s, tiny random models; no dataset needed)
+python profile_train.py              # per-phase timing, predicted run time, peak memory (--capture: GPU trace)
 ```
 
 `sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8; 0 = greedy), `--top_k` (40), `--top_p`
@@ -61,7 +62,8 @@ config.
 | `data.py`   | tokenizers (`CharTokenizer`, dispatch to `bpe`) + `get_batch` window sampler + save/load. |
 | `bpe.py`    | from-scratch byte-level BPE tokenizer (minbpe-style). Used when `config.tokenizer="bpe"`. |
 | `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE, KV cache) → `MLP` → `Block` → `GPT`. Only `nn.Module`s: forward pass + loss, no generation. |
-| `train.py`  | pretraining loop (`mx.compile`, warmup→cosine LR, masked weight decay), `estimate_loss`, save. |
+| `train.py`  | pretraining loop. `build_model` / `build_optimizer` (warmup→cosine) / `make_train_step` (the `mx.compile`d step + masked weight decay) are reused by `profile_train.py` and the tests; `estimate_loss`, save. |
+| `profile_train.py` | times get_batch / compiled step / eval batch with explicit `mx.eval` syncs (MLX is lazy), predicts full-run time, peak memory; `--capture` writes a Metal `.gputrace` (GBs; gitignored). |
 | `sample.py` | `load_model` + the generation loop `generate(model, idx, ...)` (KV cache, temperature/top-k/top-p/rep-penalty) + CLI; `-i` REPL. Sampling lives here, NOT in `model.py`. |
 | `config.py` | single `Config` dataclass with every hyperparameter, commented. `from_saved` rebuilds one from `ckpt.json`, ignoring removed knobs. |
 | `tests/`    | pytest: `test_model` (shapes, causality, KV cache vs full forward, init, param-count formula, overfit), `test_data`, `test_sample`, `test_train`. `test_param_count_matches_formula` is strict on purpose: update its formula when changing the architecture. |

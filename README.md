@@ -59,6 +59,9 @@ python data.py
 
 # (optional) run the test suite — a couple of seconds, no dataset needed
 pytest
+
+# (optional) profile: time per phase + predicted run time for the current config
+python profile_train.py
 python train.py
 
 # 5a. generate text from the trained model (one-shot)
@@ -100,6 +103,7 @@ domain-specific autocomplete / text generator.
 | `train.py`  | the pretraining loop (`mx.compile`, warmup→cosine LR, weight decay) + loss reporting |
 | `sample.py` | the generation loop (KV cache, temperature/top-k/top-p) + CLI (`-i` = interactive REPL) |
 | `config.py` | one place for all hyperparameters (model size, lr, tokenizer, etc.) |
+| `profile_train.py` | where a training run's time goes: per-phase timings, predicted run time, peak memory; `--capture` = Metal GPU trace |
 | `tests/`    | `pytest` safety net: tokenizers, batching, KV cache, init, checkpoint round-trip, learning |
 
 ## Knobs to play with

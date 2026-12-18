@@ -313,6 +313,30 @@ for a ~26M-param preset):
   dtype (otherwise every layer after RoPE would silently run in float32). (Teaching simplification: real mixed precision also
   keeps an fp32 *master* copy of the weights for the update; here the bf16 weights are the master.)
 
+### Profiling (`profile_train.py`)
+
+`python profile_train.py` times the three phases of a run with the real `train.py` pieces and the
+current config, then scales them up to a predicted full-run time. On the default model (M-series
+laptop, idle GPU):
+
+| phase | per call | share of a 5000-iter run |
+|-------|----------|--------------------------|
+| `get_batch` (memmap → GPU) | ~0.3 ms | <1% |
+| compiled train step (fwd + bwd + update) | ~39 ms | ~82% (~208k tokens/s) |
+| eval batch (uncompiled fwd + `.item()`) | ~9.7 ms | ~17% (21 evals × 2 splits × 100 batches) |
+
+It predicts ~239 s against a measured ~242 s. Takeaways: the step is GPU-bound (data loading is
+negligible), and monitoring costs a sixth of the run, so `eval_iters` is the cheapest knob.
+
+Because MLX is lazy, every timer brackets its work with `mx.eval(...)`, the same way a renderer
+waits on a fence before reading a GPU timer; otherwise you time how fast Python *describes* the
+work. The first compiled call traces and builds the graph, so a few untimed warm-up steps come first.
+
+For a deeper look: `--capture` records one step as a Metal GPU capture (`train_step.gputrace`,
+several GB, gitignored). Open it in Xcode for per-kernel timings, like a frame capture. For a
+whole-run timeline with GPU idle gaps (stalls), use Instruments:
+`xcrun xctrace record --template 'Metal System Trace' --launch -- python train.py`.
+
 ### Monitoring & checkpoint
 
 - `estimate_loss` averages the loss over `eval_iters` batches on both train and val splits every
