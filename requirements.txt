@@ -1,3 +1,4 @@
 # The entire dependency list. We deliberately keep it tiny.
 mlx>=0.20      # Apple's array framework — runs natively on Apple-Silicon GPU
 numpy          # mlx uses it for some conversions; also handy for inspecting arrays
+pytest         # only for the tests/ safety net (`pytest`); not needed to train or sample

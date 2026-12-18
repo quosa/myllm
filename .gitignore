@@ -16,3 +16,7 @@ tinystories.txt
 # tokenized-corpus cache (memory-mapped by data.py; rebuilt from the corpus)
 *.tokens.bin
 *.tokens.json
+
+# HF downloads (hf.py on other branches) and personal notes
+hf_models/
+jku/
