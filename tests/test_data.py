@@ -4,7 +4,6 @@ config round-trip. None of these need a GPU model or the real corpus.
 """
 import numpy as np
 import mlx.core as mx
-import pytest
 
 import data
 from bpe import BPETokenizer
@@ -65,7 +64,6 @@ def test_get_batch_targets_are_inputs_shifted_by_one():
 
 # --- tokenized-corpus cache -------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="REVIEW: token cache key ignores the BPE merges")
 def test_token_cache_rebuilds_when_tokenizer_changes(tmp_path, monkeypatch):
     # Two BPE tokenizers with the SAME vocab size but different merges (e.g. after changing
     # bpe_train_chars) encode the corpus differently. The cache must notice, or training silently

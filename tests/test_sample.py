@@ -6,7 +6,6 @@ import json
 from dataclasses import asdict
 
 import mlx.core as mx
-import pytest
 from mlx.utils import tree_flatten
 
 from config import Config
@@ -45,7 +44,6 @@ def test_on_token_can_stop_generation():
     assert out.shape == (1, 4)                           # stopped right after the first new token
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW: --temperature 0 divides logits by zero")
 def test_temperature_zero_means_greedy():
     model = build()
     prompt = mx.array([[5, 6, 7]])

@@ -65,8 +65,11 @@ def apply_rope(x, cos, sin):
     cos/sin: (T, head_dim/2)
     """
     x1, x2 = mx.split(x, 2, axis=-1)            # the two halves, each (B, n_head, T, head_dim/2)
-    cos = cos[None, None]                        # -> (1, 1, T, head_dim/2) to broadcast
-    sin = sin[None, None]
+    # The tables are float32. Cast them to x's dtype: under bfloat16 (cfg.dtype), multiplying a
+    # bf16 array by a float32 one PROMOTES the result to float32, and every layer after this would
+    # then silently run in float32 — losing the memory/speed that bf16 is for.
+    cos = cos[None, None].astype(x.dtype)        # -> (1, 1, T, head_dim/2) to broadcast
+    sin = sin[None, None].astype(x.dtype)
     return mx.concatenate([x1 * cos - x2 * sin, x2 * cos + x1 * sin], axis=-1)
 
 

@@ -135,7 +135,6 @@ def test_kv_cache_matches_full_forward():
     assert mx.allclose(full, incremental, atol=1e-4).item()
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW: RoPE's float32 cos/sin promote bf16 Q/K to float32")
 def test_bfloat16_model_stays_bfloat16():
     # With cfg.dtype="bfloat16" (medium preset) the whole forward pass should run in bf16; only the
     # loss upcasts to float32 on purpose. If something mixes in a float32 array, MLX promotes the

@@ -14,6 +14,7 @@ Run this file directly once to download the corpus and print tokenizer stats:
     python data.py
 """
 import glob
+import hashlib
 import json
 import os
 import urllib.request
@@ -65,9 +66,6 @@ def read_corpus(path: str = config.data_path, url: str = config.data_url) -> str
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
-
-# Backwards-compatible alias (older code / docs may call download_if_needed).
-download_if_needed = read_corpus
 
 
 class CharTokenizer:
@@ -144,12 +142,16 @@ def load_tokens(text: str, tokenizer):
     re-running training doesn't re-encode the whole thing. (On the small default corpus this is
     just a convenience; it's the kind of thing that matters once you scale the data up.)
 
-    The cache is keyed by tokenizer + vocab size + corpus length; change any of those and it is
-    rebuilt automatically. ids are stored as uint16 when the vocab fits (it does for char/BPE
+    The cache is keyed by a fingerprint of the tokenizer itself (its full to_meta(): the char vocab
+    or the BPE merge list) plus the corpus length; change either and it is rebuilt automatically.
+    Vocab size alone is not enough: two BPE tokenizers with the same size but different merges
+    (e.g. after changing bpe_train_chars) encode text differently. ids are stored as uint16 when the vocab fits (it does for char/BPE
     here), which halves the file vs. int32.
     """
     bin_path, meta_path = _token_cache_paths()
-    key = {"tokenizer": config.tokenizer, "vocab_size": tokenizer.vocab_size, "chars": len(text)}
+    fingerprint = hashlib.sha256(json.dumps(tokenizer.to_meta()).encode()).hexdigest()[:16]
+    key = {"tokenizer": config.tokenizer, "vocab_size": tokenizer.vocab_size,
+           "tokenizer_hash": fingerprint, "chars": len(text)}
 
     if os.path.exists(bin_path) and os.path.exists(meta_path):
         with open(meta_path, "r", encoding="utf-8") as f:

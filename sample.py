@@ -117,7 +117,7 @@ def generate(model, idx, max_new_tokens: int, temperature: float = 1.0,
       1. forward pass -> logits for the next token
       2. (optional) repetition penalty on tokens already generated
       3. scale by temperature, then (optional) top_k / top_p filtering
-      4. sample one token
+      4. sample one token (or, at temperature <= 0, just take the most likely one: greedy)
       5. append it and repeat
     If `on_token` is given it is called with each new token id as it is produced, so a caller can
     stream output live (the -i mode uses this). If it returns a truthy value, generation stops.
@@ -140,15 +140,20 @@ def generate(model, idx, max_new_tokens: int, temperature: float = 1.0,
         if repetition_penalty != 1.0:
             logits = apply_repetition_penalty(logits, idx, repetition_penalty)
 
-        logits = logits / temperature
-        if top_k is not None:
-            k = min(top_k, logits.shape[-1])
-            kth = mx.sort(logits, axis=-1)[:, -k][:, None]  # k-th largest logit per row
-            logits = mx.where(logits < kth, float("-inf"), logits)
-        if top_p is not None:
-            next_id = sample_top_p(logits, top_p)
+        if temperature <= 0:
+            # Temperature -> 0 sharpens the distribution onto its single highest logit, so the
+            # limit IS greedy decoding. Dividing by 0 would give inf/nan, so take the argmax directly.
+            next_id = mx.argmax(logits, axis=-1)
         else:
-            next_id = mx.random.categorical(logits)       # sample (not argmax) for variety
+            logits = logits / temperature
+            if top_k is not None:
+                k = min(top_k, logits.shape[-1])
+                kth = mx.sort(logits, axis=-1)[:, -k][:, None]  # k-th largest logit per row
+                logits = mx.where(logits < kth, float("-inf"), logits)
+            if top_p is not None:
+                next_id = sample_top_p(logits, top_p)
+            else:
+                next_id = mx.random.categorical(logits)   # sample (not argmax) for variety
         next_id = next_id[:, None].astype(idx.dtype)
 
         idx = mx.concatenate([idx, next_id], axis=1)
@@ -187,7 +192,8 @@ def main():
     p.add_argument("--prompt", type=str, default="\n", help="text to start generation from")
     p.add_argument("--tokens", type=int, default=500, help="how many tokens to generate")
     p.add_argument("--temperature", type=float, default=0.8,
-                   help="higher = more random/creative, lower = more confident/repetitive")
+                   help="higher = more random/creative, lower = more confident/repetitive "
+                        "(0 = greedy: always the most likely token)")
     p.add_argument("--top_k", type=int, default=40,
                    help="only sample from the k most likely next tokens (0 = disabled)")
     p.add_argument("--top_p", type=float, default=0.0,
