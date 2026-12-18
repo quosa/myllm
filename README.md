@@ -107,17 +107,39 @@ the image analogue of the token embedding), and prepends them to the text via GP
 hook. Loss is graded only on the caption characters — the same masking trick as SFT. See the long
 comment at the top of `vision.py`.
 
+## Bonus: run a real pretrained model through the same code
+
+`model.py` is a Llama-style transformer, so it can run real pretrained weights: **SmolLM2**
+(a Llama) and **Qwen3**. `hf.py` downloads them from Hugging Face (once), maps their safetensors
+directly onto our `GPT` class, and reads their tokenizer with a from-scratch loader built on
+`bpe.py`. `chat.py` is a multi-turn chat on top, using the model's own chat template.
+
+```bash
+pip install regex jinja2                           # only needed for the pretrained models
+python hf.py                                       # SmolLM2-135M: download + a short demo story
+python sample.py --hf -i                           # interactive, every sampling flag works
+python chat.py                                     # chat with Qwen3-0.6B (thinking mode: /think)
+python chat.py --repo Qwen/Qwen3-4B-Instruct-2507  # a much stronger chat model (~8 GB)
+python serve.py --hf                               # HTTP API around it
+```
+
+**[`docs/PRETRAINED.md`](docs/PRETRAINED.md)** has the full usage guide (chat commands, which
+model to pick), what changed compared to the baseline myllm, and how it was verified. §12 of
+`docs/ARCHITECTURE.md` is the technical reference.
+
 ## Files
 
 | file        | what it is |
 |-------------|------------|
 | `data.py`   | downloads the corpus, builds the tokenizer, makes train/val tensors, saves/loads vocab |
-| `bpe.py`    | a from-scratch byte-level BPE tokenizer (used when `tokenizer = "bpe"`) |
+| `bpe.py`    | a from-scratch byte-level BPE tokenizer (used when `tokenizer = "bpe"`), plus `HFTokenizer` for pretrained `tokenizer.json` files |
 | `model.py`  | the GPT itself — embeddings, attention, feed-forward, blocks, head. **Read this first.** |
 | `train.py`  | the pretraining loop (`mx.compile`, warmup→cosine LR, weight decay) + loss reporting |
 | `sft.py`    | post-training: instruction-tune the base model on loss-masked (instruction, response) pairs |
 | `serve.py`  | a tiny stdlib HTTP completion API (`POST /complete`, with optional SSE streaming) around a checkpoint |
-| `sample.py` | autoregressive generation (`-i` = interactive REPL, `--chat` = instruction mode) |
+| `sample.py` | autoregressive generation (`-i` = interactive REPL, `--chat` = instruction mode, `--hf` = pretrained model) |
+| `hf.py`     | loads pretrained Hugging Face weights (SmolLM2, Qwen3) straight into our `GPT`, plus their tokenizer and chat format |
+| `chat.py`   | multi-turn chat with a pretrained instruction-tuned model (Qwen3), thinking mode included |
 | `vision.py` | multimodal demo: synthetic shape images, `PatchEmbed` (image→vectors), and the captioning model |
 | `train_mm.py`| trains the image→caption model from scratch (loss-masked captions, like SFT) |
 | `sample_mm.py`| captions fresh random images, drawn in color in the terminal |

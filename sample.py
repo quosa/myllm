@@ -13,6 +13,13 @@ saved vocab, encodes your prompt to ids, and lets the model extend it one charac
 
 Reminder: this is a *character-level* model trained only on Shakespeare. It is a text
 *continuer*, not a chatbot — give it the start of something and it keeps writing in that style.
+
+Pretrained model instead (see hf.py): `--hf` loads SmolLM2-135M from Hugging Face into the same
+model.py, so every flag below works on a model trained on trillions of tokens:
+    python sample.py --hf --prompt "The theory of relativity"
+    python sample.py --hf HuggingFaceTB/SmolLM2-135M-Instruct --chat -i
+    python sample.py --hf Qwen/Qwen3-0.6B --chat --prompt "Why is the sky blue?"
+(For a real multi-turn conversation, use chat.py.)
 """
 import argparse
 import json
@@ -21,7 +28,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten
 
-from config import Config
+from config import Config, config
 from data import load_tokenizer
 from model import GPT
 from sft import PROMPT_TEMPLATE, EOT      # instruction template + stop marker, for --chat mode
@@ -58,36 +65,99 @@ def load_model(ckpt_path: str, meta_path: str, quantize: int = 0, q_group_size: 
     cfg = Config(**meta["config"])
     model = GPT(cfg, vocab_size=tokenizer.vocab_size)
     model.load_weights(ckpt_path)
-    if quantize:
-        before = _nbytes(model)
-        quantize_model(model, bits=quantize, group_size=q_group_size)
-        mx.eval(model.parameters())
-        after = _nbytes(model)
-        print(f"quantized to {quantize}-bit (group {q_group_size}): "
-              f"{before/1e6:.1f}MB -> {after/1e6:.1f}MB ({before/after:.1f}x smaller)")
+    maybe_quantize(model, quantize, q_group_size)
     model.eval()
     return model, tokenizer.encode, tokenizer.decode
 
 
-class StopStreamer:
+def maybe_quantize(model, bits: int, group_size: int):
+    """Quantize in place if `bits` is set (0 = leave as is), printing the size before/after."""
+    if not bits:
+        return
+    before = _nbytes(model)
+    quantize_model(model, bits=bits, group_size=group_size)
+    mx.eval(model.parameters())
+    after = _nbytes(model)
+    print(f"quantized to {bits}-bit (group {group_size}): "
+          f"{before/1e6:.1f}MB -> {after/1e6:.1f}MB ({before/after:.1f}x smaller)")
+
+
+def load_from_args(args):
     """
-    Streams generated characters to `emit`, but stops at a `stop` string and never prints it.
-    To avoid leaking a partial marker, it holds back the last len(stop)-1 characters until they
-    are proven not to be the start of the marker. Used in --chat mode to cut the model off at
-    "<|endoftext|>". `feed` returns True once the marker is seen (GPT.generate then stops).
+    Load whichever model the command line asked for, plus the chat format that goes with it:
+      --hf [REPO]    a pretrained Hugging Face model (hf.py), using the repo's own chat template;
+      otherwise      our own checkpoint (--ckpt/--meta), which uses sft.py's template.
+    Returns (model, encode, decode, wrap, stops): wrap(instruction) -> the full prompt text in
+    chat mode, and stops = the marker strings that end a reply.
+    """
+    if args.hf:
+        from hf import load_hf
+        model, tok, chat = load_hf(args.hf)
+        maybe_quantize(model, args.quantize, args.q_group_size)
+        stops = [tok.decode([i]) for i in sorted(chat.stop_ids)]
+        if chat.template:
+            def wrap(instruction):
+                return chat.render([{"role": "user", "content": instruction}])
+        else:
+            if getattr(args, "chat", False):
+                print("note: this model has no chat template, so it is not instruction-tuned; "
+                      "--chat falls back to plain continuation")
+            def wrap(instruction):
+                return instruction
+        return model, tok.encode, tok.decode, wrap, stops
+    model, encode, decode = load_model(args.ckpt, args.meta,
+                                       quantize=args.quantize, q_group_size=args.q_group_size)
+    return model, encode, decode, (lambda s: PROMPT_TEMPLATE.format(instruction=s)), [EOT]
+
+
+class StreamDecoder:
+    """
+    Turns a stream of token ids into a stream of text WITHOUT broken characters.
+
+    With a byte-level BPE, one character can span several tokens: a thin space (U+2009) is the 3
+    UTF-8 bytes e2 80 89, which SmolLM2 splits into the tokens "âĢ" (e2 80) and "ī" (89). Decoding
+    each token on its own turns the incomplete first half into the replacement character "�".
+
+    So we hold tokens back while their text ends in "�" (an incomplete character), and release
+    them once the following token completes it. A real decoding error (bytes that never become
+    a valid character) is flushed after a few tokens, since UTF-8 characters are at most 4 bytes.
+    Harmless for the char tokenizer: every token is a whole character, so nothing is ever held.
     """
 
-    def __init__(self, stop, emit):
-        self.stop, self.emit, self.buf = stop, emit, ""
+    def __init__(self, decode):
+        self.decode, self.pending = decode, []
+
+    def push(self, token_id) -> str:
+        """Add one token; return the text that is now safe to show (possibly "")."""
+        self.pending.append(token_id)
+        text = self.decode(self.pending)
+        if text.endswith("\ufffd") and len(self.pending) < 4:
+            return ""                                      # wait for the rest of the character
+        self.pending = []
+        return text
+
+
+class StopStreamer:
+    """
+    Streams generated characters to `emit`, but stops at a stop string and never prints it.
+    To avoid leaking a partial marker, it holds back the last len(stop)-1 characters until they
+    are proven not to be the start of a marker. Used in --chat mode to cut the model off at
+    "<|endoftext|>" (or, for Qwen3, at either "<|im_end|>" or "<|endoftext|>"). `feed` returns
+    True once a marker is seen (GPT.generate then stops).
+    """
+
+    def __init__(self, stops, emit):
+        self.stops = [stops] if isinstance(stops, str) else list(stops)
+        self.emit, self.buf = emit, ""
 
     def feed(self, ch):
         self.buf += ch
-        hit = self.buf.find(self.stop)
-        if hit != -1:
-            self.emit(self.buf[:hit])                      # emit text before the marker, then stop
+        hits = [i for i in (self.buf.find(s) for s in self.stops) if i != -1]
+        if hits:
+            self.emit(self.buf[:min(hits)])                # text before the marker, then stop
             self.buf = ""
             return True
-        keep = len(self.stop) - 1                          # might be the start of the marker
+        keep = max(len(s) for s in self.stops) - 1         # might be the start of a marker
         if len(self.buf) > keep:
             self.emit(self.buf[:-keep])
             self.buf = self.buf[-keep:]
@@ -105,14 +175,16 @@ def generate_reply(model, encode, decode, user_prompt, args, gen_kwargs, on_char
     in the instruction template and stop at the EOT marker; otherwise it's a plain continuation.
     GPT.generate reuses its KV cache internally, so this is one forward step per character.
     """
-    text = PROMPT_TEMPLATE.format(instruction=user_prompt) if args.chat else user_prompt
+    text = args.wrap(user_prompt) if args.chat else user_prompt
     idx = mx.array(encode(text) or encode("\n"))[None]
+    text_of = StreamDecoder(decode).push                   # token id -> complete characters
     if args.chat:
-        streamer = StopStreamer(EOT, on_char)
-        model.generate(idx, args.tokens, on_token=lambda t: streamer.feed(decode([t])), **gen_kwargs)
+        streamer = StopStreamer(args.stops, on_char)
+        model.generate(idx, args.tokens, on_token=lambda t: streamer.feed(text_of(t)), **gen_kwargs)
         streamer.close()
     else:
-        model.generate(idx, args.tokens, on_token=lambda t: on_char(decode([t])) or False, **gen_kwargs)
+        model.generate(idx, args.tokens, on_token=lambda t: on_char(text_of(t)) or False,
+                       **gen_kwargs)
 
 
 def run_once(model, encode, decode, args, gen_kwargs):
@@ -170,10 +242,12 @@ def main():
                         "weight widths")
     p.add_argument("--ckpt", type=str, default="ckpt.npz")
     p.add_argument("--meta", type=str, default="ckpt.json")
+    p.add_argument("--hf", nargs="?", const=config.hf_repo, default=None, metavar="REPO",
+                   help="load a pretrained Hugging Face model instead of --ckpt (default repo: "
+                        f"{config.hf_repo}); see hf.py")
     args = p.parse_args()
 
-    model, encode, decode = load_model(args.ckpt, args.meta,
-                                       quantize=args.quantize, q_group_size=args.q_group_size)
+    model, encode, decode, args.wrap, args.stops = load_from_args(args)
     # Collect the sampling controls once; 0/off values become None so generate() skips them.
     gen_kwargs = dict(
         temperature=args.temperature,
