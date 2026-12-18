@@ -22,9 +22,9 @@ class Config:
     n_head: int = 6
     # n_layer = how many transformer blocks are stacked. Depth = reasoning steps.
     n_layer: int = 6
-    # dropout = regularization: randomly zero some activations while training, so the model
-    # can't lean on any single one. 0.0 also works on a corpus this size; 0.1 is a mild default.
-    dropout: float = 0.1
+    # (No dropout knob: like current LLMs (Llama, Mistral, Qwen) we train without dropout. It
+    # regularizes against overfitting, but with ~2 passes over the corpus there is little to
+    # prevent, and turning it off gave a clearly lower val loss here: 0.778 vs 0.804.)
     # rope_base = the "theta" of Rotary Position Embeddings. Positions are encoded by
     # *rotating* each token's Q/K vectors by an angle proportional to its position (there is
     # no learned position table anymore). This base sets how fast the rotation frequencies

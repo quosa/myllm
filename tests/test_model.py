@@ -26,8 +26,7 @@ VOCAB = 65   # about the size of a char-level vocab
 
 def tiny_config() -> Config:
     # Small enough to be instant, big enough to exercise every code path (2 layers, 4 heads).
-    # dropout=0 so forward passes are deterministic and the overfit test is not fighting noise.
-    return Config(block_size=16, n_embd=32, n_head=4, n_layer=2, dropout=0.0)
+    return Config(block_size=16, n_embd=32, n_head=4, n_layer=2)
 
 
 def build(cfg: Config | None = None) -> GPT:

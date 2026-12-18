@@ -13,7 +13,7 @@ from data import CharTokenizer
 from model import GPT
 from sample import apply_repetition_penalty, generate, load_model, sample_top_p
 
-TINY = dict(block_size=16, n_head=4, n_layer=2, dropout=0.0)
+TINY = dict(block_size=16, n_head=4, n_layer=2)
 
 
 def build(n_embd=32, vocab=65):

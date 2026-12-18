@@ -47,7 +47,6 @@ def estimate_loss(model, train_data, val_data):
     Measure average loss on train and val splits over a few batches. We do this instead of
     trusting a single noisy batch's loss. Watching val loss tells you if you're overfitting.
     """
-    model.eval()                              # turn dropout off while measuring
     out = {}
     for name, data in [("train", train_data), ("val", val_data)]:
         total = 0.0
@@ -55,7 +54,6 @@ def estimate_loss(model, train_data, val_data):
             x, y = get_batch(data, config.block_size, config.batch_size)
             total += loss_fn(model, x, y).item()
         out[name] = total / config.eval_iters
-    model.train()                             # back to training mode (dropout on)
     return out
 
 
@@ -105,11 +103,12 @@ def main():
     # into a single optimized kernel; capturing model + optimizer state as inputs AND outputs
     # is how MLX knows those arrays are updated in place across calls.
     #
-    # The third entry, `mx.random.state`, is easy to forget and essential: dropout draws fresh
-    # random numbers on every step, and MLX's random numbers come from a global key that is
-    # itself an array that changes each time you sample. If that key is not listed here, the
-    # compiled graph bakes in whatever key it saw while tracing and loses track of the real one.
-    # MLX then crashes a few steps in with a cryptic
+    # The third entry, `mx.random.state`, is MLX's global random key. Nothing inside this step
+    # draws random numbers today (the model has no dropout; batches are sampled outside), so it
+    # is a no-op — but it is kept on purpose, because forgetting it is a nasty trap. The key is
+    # itself an array that changes every time you sample. If a compiled function uses randomness
+    # (dropout, say) and the key is NOT listed here, the graph bakes in the key it saw while
+    # tracing and MLX crashes a few steps in with a cryptic
     # `IndexError: unordered_map::at: key not found`. Rule of thumb: any compiled function
     # that uses randomness must capture `mx.random.state` as both input and output.
     state = [model.state, optimizer.state, mx.random.state]

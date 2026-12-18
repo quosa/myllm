@@ -71,7 +71,6 @@ def load_model(ckpt_path: str, meta_path: str, quantize: int = 0, q_group_size: 
         after = _nbytes(model)
         print(f"quantized to {quantize}-bit (group {q_group_size}): "
               f"{before/1e6:.1f}MB -> {after/1e6:.1f}MB ({before/after:.1f}x smaller)")
-    model.eval()
     return model, tokenizer.encode, tokenizer.decode
 
 

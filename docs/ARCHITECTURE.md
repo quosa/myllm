@@ -257,10 +257,12 @@ The entire step — forward, backward, grad clip, optimizer update, weight decay
 `mx.compile`, which traces the lazy graph once and fuses it into a single optimized kernel (a
 significant speedup). Model and optimizer state are captured as both `inputs` and `outputs` so
 MLX knows those arrays are updated in place across calls. So is `mx.random.state`, the global
-random key. Dropout samples random numbers inside the step, and that key is itself an array that
-changes each time you sample. Leave it out and the compiled graph keeps the key it saw while
-tracing, then crashes a few steps in with `IndexError: unordered_map::at: key not found`. Any
-compiled function that uses randomness must capture it:
+random key. Nothing in today's step is random (there is no dropout, and batches are sampled outside
+the step), so capturing it is a no-op kept on purpose: the key is itself an array that changes each
+time you sample, and if a compiled function *does* use randomness without capturing it, the graph
+keeps the key it saw while tracing and crashes a few steps in with
+`IndexError: unordered_map::at: key not found`. Any compiled function that uses randomness must
+capture it:
 
 ```python
 state = [model.state, optimizer.state, mx.random.state]
@@ -315,7 +317,7 @@ for a ~26M-param preset):
 
 - `estimate_loss` averages the loss over `eval_iters` batches on both train and val splits every
   `eval_interval` steps (a single batch's loss is too noisy; watching val loss reveals
-  overfitting). Dropout is turned off during measurement.
+  overfitting).
 - On finish, weights are saved with `mx.savez` to `ckpt.npz`, and the tokenizer + config to
   `ckpt.json` (see §7).
 
@@ -395,7 +397,6 @@ story of LLM scaling in miniature.
 | `n_embd` | 192 | model width `C` (size of each token vector); must be divisible by `n_head` |
 | `n_head` | 6 | number of attention heads |
 | `n_layer` | 6 | number of transformer blocks (depth = reasoning steps) |
-| `dropout` | 0.1 | regularization |
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
 | `dtype` | "float32" | weight/compute precision; `"bfloat16"` ~halves memory to fit a bigger model (§4) |
 
@@ -480,6 +481,7 @@ If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions i
 | normalization | LayerNorm | **RMSNorm** |
 | inference | recompute full context each token | **KV cache** (O(T)/token) |
 | training | constant LR, uniform decay | **warmup→cosine LR**, selective decay, `mx.compile` |
+| regularization | dropout 0.1 everywhere | **no dropout** (val loss 0.778 vs 0.804 with it) |
 | tokenizer | BPE | char (default) or from-scratch **BPE** |
 
 Each change is the prevailing default in current open models (Llama, Mistral, Qwen, …).

@@ -108,9 +108,6 @@ class CausalSelfAttention(nn.Module):
         self.qkv = nn.Linear(cfg.n_embd, 3 * cfg.n_embd)
         self.proj = nn.Linear(cfg.n_embd, cfg.n_embd)   # output projection, after merging heads
 
-        self.attn_dropout = nn.Dropout(cfg.dropout)
-        self.resid_dropout = nn.Dropout(cfg.dropout)
-
     def __call__(self, x, cache=None):
         """
         x     : (B, T, C) the new tokens to process this step.
@@ -156,11 +153,10 @@ class CausalSelfAttention(nn.Module):
         att = mx.where(mask, att, float("-inf"))          # block the future with -inf
         # Normalize each row to attention weights. Softmax forces the row to sum to 1.
         att = mx.softmax(att, axis=-1)
-        att = self.attn_dropout(att)
 
         y = att @ v                                        # (B, n_head, T, hd)
         y = y.transpose(0, 2, 1, 3).reshape(B, T, C)       # re-merge the heads -> (B, T, C)
-        return self.resid_dropout(self.proj(y)), new_cache
+        return self.proj(y), new_cache
 
 
 class MLP(nn.Module):
@@ -177,11 +173,9 @@ class MLP(nn.Module):
         hidden = 4 * cfg.n_embd                     # 4x expansion
         self.up = nn.Linear(cfg.n_embd, hidden)     # up to 4x model width
         self.down = nn.Linear(hidden, cfg.n_embd)   # back down to model width
-        self.dropout = nn.Dropout(cfg.dropout)
 
     def __call__(self, x):
-        x = nn.gelu(self.up(x))
-        return self.dropout(self.down(x))
+        return self.down(nn.gelu(self.up(x)))
 
 
 class Block(nn.Module):
@@ -222,7 +216,6 @@ class GPT(nn.Module):
         # Token embedding: a lookup table mapping each token id to a vector. There is NO
         # position table — position is supplied by RoPE inside attention.
         self.token_emb = nn.Embedding(vocab_size, cfg.n_embd)
-        self.drop = nn.Dropout(cfg.dropout)
 
         self.blocks = [Block(cfg) for _ in range(cfg.n_layer)]
         self.ln_f = nn.RMSNorm(cfg.n_embd)
@@ -266,7 +259,6 @@ class GPT(nn.Module):
         assert T <= self.block_size, f"sequence length {T} exceeds block_size {self.block_size}"
 
         x = self.token_emb(idx)                            # (B, T, C) — position comes from RoPE
-        x = self.drop(x)
 
         if caches is None:                                 # training / first step: empty caches
             caches = [None] * len(self.blocks)
