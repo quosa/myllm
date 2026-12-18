@@ -12,7 +12,7 @@ from dataclasses import dataclass, fields
 @dataclass
 class Config:
     # --- model shape ---------------------------------------------------------
-    # block_size = context length = how many previous characters the model can
+    # block_size = context length = how many previous tokens the model can
     # look at when predicting the next one.
     block_size: int = 128
     # n_embd = the width of the model: the size of each token's vector. Every
@@ -22,7 +22,8 @@ class Config:
     n_head: int = 6
     # n_layer = how many transformer blocks are stacked. Depth = reasoning steps.
     n_layer: int = 6
-    # dropout = regularization; 0.0 is fine for this tiny dataset.
+    # dropout = regularization: randomly zero some activations while training, so the model
+    # can't lean on any single one. 0.0 also works on a corpus this size; 0.1 is a mild default.
     dropout: float = 0.1
     # rope_base = the "theta" of Rotary Position Embeddings. Positions are encoded by
     # *rotating* each token's Q/K vectors by an angle proportional to its position (there is
@@ -98,25 +99,24 @@ def from_saved(d: dict) -> Config:
 
 def medium() -> Config:
     """
-    A scaled-up preset (~20-25M params vs. the ~2.7M default) for when you want the model to
+    A scaled-up preset (~26M params vs. the ~2.7M default) for when you want the model to
     actually get *good* rather than just demonstrate the mechanics. It leans on the bfloat16
     `dtype` knob above so it still fits a laptop. Expect training to take much longer than the
-    default ~7 min.
+    default ~5 min.
 
-    To use it, swap the last line of this file to `config = medium()` (or import and pass it
-    yourself), then run `python train.py`. block_size is bigger too, so the model sees more
-    context; with the BPE tokenizer (cfg.tokenizer="bpe") that reaches even further.
+    To use it, change the last line of this file to `config = medium()`, then run
+    `python train.py` (it takes hours, not minutes). block_size is bigger too, and with the BPE
+    tokenizer each of those 256 positions covers ~3.5 characters, so the model sees far more text.
     """
     return Config(
         n_embd=512, n_head=8, n_layer=8,                 # wider + deeper
         block_size=256,                                  # longer context
         dtype="bfloat16",                                # half-precision weights -> fits in memory
-        # tokenizer="bpe", bpe_vocab_size=2048,            # subwords: real tokens + far more context
         tokenizer="bpe", bpe_vocab_size=1024,            # subwords: real tokens + far more context
         batch_size=32,                                   # bigger model -> smaller batch to fit
         max_iters=20000, warmup_iters=400,               # more steps for the larger capacity
     )
 
 
-# A single shared instance the other files import. Swap to `Config()` for the small default.
-config = medium()
+# A single shared instance the other files import. Change to `medium()` for the larger preset.
+config = Config()

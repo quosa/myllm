@@ -17,7 +17,7 @@ schedule, and decoupled weight decay on matrices only.
 ## Environment
 
 - Python **3.13** (NOT 3.14 — MLX has no 3.14 wheels yet). The venv lives in `.venv/`.
-- Activate with `source .venv/bin/activate`. Deps: `mlx`, `numpy` (see `requirements.txt`).
+- Activate with `source .venv/bin/activate`. Deps: `mlx`, `numpy`, + `pytest` for tests (see `requirements.txt`).
 - To recreate the env: `./setup.sh` (override interpreter with `PY=python3.x ./setup.sh`).
 - **Apple-Silicon only.** MLX runs on the Mac GPU via unified memory — there is no device
   selection (`.to(device)` / `pick_device()` are gone) and no CUDA/CPU fallback.
@@ -28,17 +28,18 @@ schedule, and decoupled weight decay on matrices only.
 ```bash
 python data.py                       # download + tokenize the corpus, print stats
 python bpe.py                        # standalone BPE demo (train + encode/decode)
-python train.py                      # pretrain (5000 iters, ~7 min), saves ckpt.npz + ckpt.json
-python sample.py --prompt "ROMEO:"   # one-shot generation from the base checkpoint
+python train.py                      # pretrain (5000 iters, ~5 min), saves ckpt.npz + ckpt.json
+python sample.py --prompt "Once upon a time"   # one-shot generation from the checkpoint
 python sample.py -i                  # interactive: load once, loop prompts, stream output
+pytest                               # test suite (~1 s, tiny random models; no dataset needed)
 ```
 
-`sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8), `--top_k` (40), `--top_p`
+`sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8; 0 = greedy), `--top_k` (40), `--top_p`
 (0=off), `--repetition_penalty` (1.0=off), `--quantize` (0=off; 2/3/4/6/8-bit inference) +
 `--q_group_size` (64), `-i`/`--interactive`, `--ckpt`, `--meta`.
 
 Toggle behavior from `config.py`: `tokenizer` (`"char"`/`"bpe"`) + `bpe_vocab_size`,
-`dtype` (`"bfloat16"` to scale up), `data_url`. `config.medium()` is a ~20-25M scaled preset.
+`dtype` (`"bfloat16"` to scale up), `data_url`. `config.medium()` is a ~26M bf16 preset (switch the last line of `config.py`; hours to train).
 
 The tokenized corpus is cached to disk and **memory-mapped** (`data.load_tokens`): `data.py`
 writes `<corpus>.<tokenizer>.tokens.bin` (+ `.json`) once and `get_batch` reads windows from the
@@ -62,7 +63,8 @@ config.
 | `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE, KV cache) → `MLP` → `Block` → `GPT`. Only `nn.Module`s: forward pass + loss, no generation. |
 | `train.py`  | pretraining loop (`mx.compile`, warmup→cosine LR, masked weight decay), `estimate_loss`, save. |
 | `sample.py` | `load_model` + the generation loop `generate(model, idx, ...)` (KV cache, temperature/top-k/top-p/rep-penalty) + CLI; `-i` REPL. Sampling lives here, NOT in `model.py`. |
-| `config.py` | single `Config` dataclass with every hyperparameter, commented. |
+| `config.py` | single `Config` dataclass with every hyperparameter, commented. `from_saved` rebuilds one from `ckpt.json`, ignoring removed knobs. |
+| `tests/`    | pytest: `test_model` (shapes, causality, KV cache vs full forward, init, param-count formula, overfit), `test_data`, `test_sample`, `test_train`. `test_param_count_matches_formula` is strict on purpose: update its formula when changing the architecture. |
 
 ## Conventions / things to preserve
 
@@ -84,7 +86,8 @@ config.
 
 ## Generated/ignored files (in `.gitignore`, safe to delete & regenerate)
 
-`.venv/`, `__pycache__/`, `shakespeare.txt` (re-downloads), `ckpt.npz` + `ckpt.json` (retrain).
+`.venv/`, `__pycache__/`, `tinystories.txt` (re-downloads), `*.tokens.bin`/`.json` (token cache,
+rebuilt), `ckpt.npz` + `ckpt.json` (retrain).
 
 ## When adding features
 

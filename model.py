@@ -79,8 +79,8 @@ class CausalSelfAttention(nn.Module):
 
     Each token produces a Query ("what am I looking for?"), a Key ("what do I offer?"), and a
     Value ("what do I pass on if attended to?"). A token's new representation is a weighted
-    average of the Values of all *earlier* tokens, weighted by how well its Query matches each
-    Key:
+    average of the Values of all *earlier* tokens (and itself), weighted by how well its Query
+    matches each Key:
         attention = softmax( Q · Kᵀ / sqrt(head_dim) )   # (T,T) weights, one row per token
         output    = attention · V
 
@@ -192,7 +192,6 @@ class Block(nn.Module):
         x = x + feedforward(rmsnorm(x))
     The residual `x +` lets gradients flow straight through, so you can stack many blocks.
     RMSNorm keeps each token vector at a sane scale before each sub-layer ("pre-norm").
-    The feed-forward is a dense GELU (MLP)
     """
 
     def __init__(self, cfg: Config):
@@ -282,10 +281,10 @@ class GPT(nn.Module):
         loss = None
         if targets is not None:
             # Cross-entropy at every position: how surprised the model was by the true next
-            # token, averaged. We upcast the
-            # logits to float32 first: under bfloat16 training (cfg.dtype) the softmax + log inside
-            # cross-entropy are the one spot where low precision bites, so we compute the loss in
-            # full precision while the rest of the network stays in bf16.
+            # token, averaged. We upcast the logits to float32 first: under bfloat16 training
+            # (cfg.dtype) the softmax + log inside cross-entropy are the one spot where low
+            # precision bites, so the loss is computed in full precision while the rest of the
+            # network stays in bf16.
             loss = nn.losses.cross_entropy(
                 logits.astype(mx.float32).reshape(-1, logits.shape[-1]),
                 targets.reshape(-1),

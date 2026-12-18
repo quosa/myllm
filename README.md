@@ -1,6 +1,6 @@
 # myllm — a tiny LLM you can actually read
 
-A small, heavily-commented character-level GPT in Apple's [MLX](https://github.com/ml-explore/mlx).
+A small, heavily-commented GPT in Apple's [MLX](https://github.com/ml-explore/mlx).
 The goal is **understanding**: every layer that makes a modern LLM work is here, written plainly,
 small enough to train on an Apple-Silicon laptop (runs on the Mac GPU via MLX) in a few minutes.
 
@@ -25,9 +25,9 @@ This is the whole stack of "what is happening at the lowest layers of an LLM":
    Key, and Value; attention is `softmax(Q·Kᵀ / √d) · V`, masked so a position can only see
    the past. **RoPE** rotates each token's Q/K by its position, so the dot product encodes how
    far apart two tokens are. This is where tokens "talk to each other."
-4. **GELU feed-forward** (`model.py: MLP`) — (`gelu(up(x))` → `down`) that does the "thinking"
-   after tokens have mixed information.
-5. **Transformer block** (`model.py: Block`) — attention + GELU, each wrapped in an
+4. **Feed-forward** (`model.py: MLP`) — a small per-token network, `down(gelu(up(x)))`, that does
+   the "thinking" after tokens have mixed information.
+5. **Transformer block** (`model.py: Block`) — attention + feed-forward, each wrapped in an
    **RMSNorm** and a residual (skip) connection. Stack N of these.
 6. **LM head** (`model.py`) — a final linear layer (weight-tied to the token embedding)
    projecting back to vocab size, giving a logit (score) for every possible next character.
@@ -52,20 +52,23 @@ See the top of `model.py` for why each is the modern default.
 # 2. activate it
 source .venv/bin/activate
 
-# 3. download + tokenize Tiny Shakespeare (~1MB)
+# 3. download + tokenize TinyStories (~22MB of simple children's stories)
 python data.py
 
-# 4. train (writes ckpt.npz + ckpt.json). ~7 minutes on a Mac.
+# 4. train (writes ckpt.npz + ckpt.json). ~5 minutes on a Mac.
+
+# (optional) run the test suite — a couple of seconds, no dataset needed
+pytest
 python train.py
 
 # 5a. generate text from the trained model (one-shot)
-python sample.py --prompt "ROMEO:"
+python sample.py --prompt "Once upon a time"
 
 # 5b. ...or run it interactively: loads once, then loop typing prompts and watch it stream
 python sample.py -i
 ```
 
-> It's a *character-level Shakespeare continuer*, not a chatbot — give it the start of a line
+> It's a *character-level story continuer*, not a chatbot — give it the start of a sentence
 > and it keeps writing in that style.
 
 ### Train on your own data
@@ -76,7 +79,7 @@ Point it at a folder of text files and it builds the corpus for you — no code 
 # in config.py
 config.data_dir  = "./mydata"   # every *.txt under here becomes the training corpus
 config.tokenizer = "bpe"        # subwords beat char-level on real prose/code
-config = medium()               # (optional) the larger ~20-25M preset
+config = medium()               # (optional) the larger ~26M preset (hours to train)
 ```
 
 ```bash
@@ -84,7 +87,7 @@ python train.py            # trains on your corpus
 python sample.py -i        # try it out
 ```
 
-A 2.7–25M model won't be an assistant, but on focused data it makes a surprisingly decent
+A 2.7–26M model won't be an assistant, but on focused data it makes a surprisingly decent
 domain-specific autocomplete / text generator.
 
 ## Files
@@ -97,6 +100,7 @@ domain-specific autocomplete / text generator.
 | `train.py`  | the pretraining loop (`mx.compile`, warmup→cosine LR, weight decay) + loss reporting |
 | `sample.py` | the generation loop (KV cache, temperature/top-k/top-p) + CLI (`-i` = interactive REPL) |
 | `config.py` | one place for all hyperparameters (model size, lr, tokenizer, etc.) |
+| `tests/`    | `pytest` safety net: tokenizers, batching, KV cache, init, checkpoint round-trip, learning |
 
 ## Knobs to play with
 
@@ -108,12 +112,11 @@ Everything is in `config.py`.
 - **Tokenizer.** `tokenizer = "bpe"` (with `bpe_vocab_size`) swaps the char tokenizer for a
   subword one, so the same `block_size` covers far more text.
 - **Data.** Point `data_url` / `data_path` at a different corpus to train on something other
-  than Shakespeare.
+  than TinyStories.
 - **Scale it up.** `dtype = "bfloat16"` (half-precision weights) lets a much bigger model fit on
-  the laptop. `config.medium()` is a ready ~20-25M-param preset that turns it on — swap the last
-  line of `config.py` to
-  `config = medium()`. The tokenized corpus is cached to disk and memory-mapped, so it scales to
-  corpora bigger than RAM.
+  the laptop. `config.medium()` is a ready ~26M-param preset that turns it on — change the last
+  line of `config.py` to `config = medium()`. The tokenized corpus is cached to disk and
+  memory-mapped, so it scales to corpora bigger than RAM.
 
 Sampling controls (flags on `sample.py`): `--temperature`, `--top_k`, `--top_p` (nucleus),
 `--repetition_penalty`, `--tokens`, `--quantize 4`/`8` (n-bit weights — ~6× smaller, still coherent).

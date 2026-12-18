@@ -24,6 +24,6 @@ pip install -r requirements.txt
 echo
 echo "done. next steps:"
 echo "  source .venv/bin/activate"
-echo "  python data.py     # download + tokenize Tiny Shakespeare"
+echo "  python data.py     # download + tokenize TinyStories"
 echo "  python train.py    # train the model"
-echo '  python sample.py --prompt "ROMEO:"'
+echo '  python sample.py --prompt "Once upon a time"'

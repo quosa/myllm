@@ -84,7 +84,7 @@ A model never sees text — it sees integers. Tokenization is the bottom layer: 
 ### Char-level tokenizer (default)
 
 `CharTokenizer` (`data.py`) is maximally transparent: **one token = one character**. The
-vocabulary is literally `sorted(set(text))`, so for Tiny Shakespeare it's ~65 unique characters.
+vocabulary is literally `sorted(set(text))`, so for TinyStories it's 91 unique characters.
 `encode` maps a string to a list of ids; `decode` maps ids back. Unknown characters at sampling
 time are silently dropped so a stray keystroke can't crash the prompt loop.
 
@@ -101,11 +101,13 @@ Byte-Pair Encoding** tokenizer (in the spirit of Karpathy's minbpe). The algorit
 3. Repeat until the vocab reaches `bpe_vocab_size`.
 
 So common chunks like `the`, `" and"`, `ing` become single tokens. One token now covers several
-characters, and the same `block_size` stretches over far more text (~2× on Shakespeare at vocab
-512; more with a larger vocab). `decode` glues each token's bytes back together and UTF-8 decodes.
+characters, and the same `block_size` stretches over far more text (~3.5× on TinyStories at
+vocab 1024: 22.5M characters become 6.5M tokens). `decode` glues each token's bytes back together and UTF-8 decodes.
 
 Key functions in `bpe.py`: `get_stats` (count adjacent pairs), `merge` (replace a pair),
-`BPETokenizer.train` / `.encode` / `.decode`. Run `python bpe.py` for a standalone demo.
+`BPETokenizer.train` / `.encode` / `.decode`. Run `python bpe.py` for a standalone demo. The
+algorithm is the naive one (pure Python), so merges are learned from the first `bpe_train_chars`
+characters of the corpus only, then applied to all of it.
 
 ### Batching
 
@@ -120,7 +122,8 @@ from tokens `0..t`. That single shift is the entire supervised signal.
 (`<corpus>.<tokenizer>.tokens.bin`, uint16) plus a JSON sidecar, then returns a **`np.memmap`** of
 it. Memory-mapping means the ids stay on disk and the OS pages in only the windows `get_batch`
 actually samples — so a corpus larger than RAM still trains, and re-runs skip re-encoding. The
-cache is keyed by tokenizer + vocab size + corpus length and rebuilt automatically if any change.
+cache is keyed by a fingerprint of the tokenizer itself (a hash of its `to_meta()`: the char vocab
+or the BPE merge list) plus the corpus length, and rebuilt automatically if either changes.
 `get_batch` selects start positions with MLX's RNG (so `config.seed` still controls batching),
 gathers those windows from the memmap, and moves just that small batch onto the GPU as int32.
 
@@ -194,20 +197,21 @@ output    = attention · V
 learned per-channel gain. Like LayerNorm but with no mean-subtraction and no bias — cheaper, and
 just as effective in practice. Applied **pre-norm**: before each sub-layer, inside the residual.
 
-### 3.5 Feed-forward — GELU (`MLP`)
+### 3.5 Feed-forward (`MLP`)
 
 After attention mixes information across tokens, the feed-forward network is where each token
-"thinks" on its own. A plain MLP is `fc → GELU → proj`. **GELU** is a simple up-and-down network
- with a nonlinearity in the middle:
+"thinks" on its own. It is GPT-2's plain MLP: expand each token vector to 4× the width, apply a
+nonlinearity, project back down. The nonlinearity is **GELU**, a smooth version of ReLU:
 
 ```
-hidden = gelu(up(x))        # gelu(z) = z · Φ(z)
-out    = down(hidden)
+hidden = gelu(up(x))        # up: C -> 4C,  gelu(z) = z · Φ(z)  (Φ = the normal CDF)
+out    = down(hidden)       # down: 4C -> C
 ```
 
-The parameter count is `4·C` plain MLP (`n_embd=192 → hidden=512`).
+At the default `n_embd=192` the hidden width is 768. (Modern models such as Llama use a *gated*
+variant, SwiGLU, with three matrices instead of two; this repo keeps the simpler GPT-2 form.)
 
-### 3.7 Transformer block (`Block`)
+### 3.6 Transformer block (`Block`)
 
 ```
 x = x + attention(rmsnorm(x))
@@ -218,7 +222,7 @@ The residual `x +` lets gradients flow straight through, so many blocks stack wi
 vanishing. RMSNorm keeps each token vector at a sane scale before each sub-layer. The
 feed-forward is a dense `MLP`.
 
-### 3.8 The full model (`GPT`)
+### 3.7 The full model (`GPT`)
 
 Embedding → `n_layer` blocks → final RMSNorm → LM head.
 
@@ -297,12 +301,14 @@ This is the "W" in AdamW, made selective.
 ### Scaling up: precision & memory
 
 One config knob lets a much bigger model train on the same laptop (`config.medium()` flips it on
-for a ~20-25M-param preset):
+for a ~26M-param preset):
 
 - **`dtype="bfloat16"`.** Right after init the model is cast to bf16 (`tree_map(astype)`), so
   weights *and* optimizer moments live in half precision — ~2× less memory and faster matmuls.
   The one place low precision bites, the softmax/log inside the loss, is kept in float32 by
-  upcasting the logits in `GPT.__call__`. (Teaching simplification: real mixed precision also
+  upcasting the logits in `GPT.__call__`. Everything else must *stay* bf16: MLX promotes
+  bf16 × float32 to float32, so `apply_rope` casts its float32 `cos`/`sin` tables to the input's
+  dtype (otherwise every layer after RoPE would silently run in float32). (Teaching simplification: real mixed precision also
   keeps an fp32 *master* copy of the weights for the update; here the bf16 weights are the master.)
 
 ### Monitoring & checkpoint
@@ -347,7 +353,7 @@ Applied per step, in this order:
 | control | flag | effect |
 |---------|------|--------|
 | repetition penalty | `--repetition_penalty` (1.0 = off) | dampens logits of tokens already in the context (HF convention: divide positive / multiply negative logits by the penalty) to avoid loops |
-| temperature | `--temperature` (0.8) | divides logits; <1 sharpens (more confident), >1 flattens (more random) |
+| temperature | `--temperature` (0.8) | divides logits; <1 sharpens (more confident), >1 flattens (more random); 0 = greedy (argmax; skips top-k/top-p) |
 | top-k | `--top_k` (40, 0 = off) | keep only the `k` most likely tokens |
 | top-p (nucleus) | `--top_p` (0 = off) | keep the smallest set of tokens whose probabilities sum to `p`; adapts the candidate count per step |
 | quantize | `--quantize` (0 = off; 2/3/4/6/8) | n-bit weights for smaller/faster inference (see below); orthogonal to the sampling controls |
@@ -393,9 +399,9 @@ story of LLM scaling in miniature.
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
 | `dtype` | "float32" | weight/compute precision; `"bfloat16"` ~halves memory to fit a bigger model (§4) |
 
-> **`config.medium()`** returns a ~20-25M-param preset (`n_embd=512`, `n_layer=8`, `block_size=256`,
-> bf16). Swap the last line of `config.py` to `config = medium()` to
-> train it; expect it to take much longer than the default ~7 min.
+> **`config.medium()`** returns a ~26M-param preset (`n_embd=512`, `n_layer=8`, `block_size=256`,
+> bf16, BPE 1024). Change the last line of `config.py` to `config = medium()` to train it; expect
+> hours (about 1 s/step × 20000 steps) instead of the default's ~5 min.
 
 ### Training
 
@@ -417,8 +423,11 @@ story of LLM scaling in miniature.
 |-------|---------|---------|
 | `tokenizer` | "char" | `"char"` or `"bpe"` |
 | `bpe_vocab_size` | 1024 | target vocab when using BPE |
-| `data_url` | Tiny Shakespeare | corpus download URL |
-| `data_path` | shakespeare.txt | local corpus cache |
+| `bpe_train_chars` | 1,000,000 | learn BPE merges from this many leading characters (naive BPE is slow) |
+| `data_url` | TinyStories (valid split) | corpus download URL |
+| `data_dir` | "" | if set, concatenate every matching file under this folder into the corpus |
+| `data_glob` | "**/*.txt" | which files under `data_dir` to include |
+| `data_path` | tinystories.txt | local corpus file |
 
 ### Bookkeeping
 
