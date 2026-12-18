@@ -1,13 +1,12 @@
 """
-tests/test_model.py — a small safety net for stripping model.py down.
+tests/test_model.py — the model itself: shapes, causality, the KV cache, init, and that it learns.
 
-The idea: rip something out of model.py, run `pytest`, and see what breaks. Every test builds a
-TINY random-init model (2 layers, 32-dim) so the whole file runs in a couple of seconds and
-needs no dataset or checkpoint.
+Every test builds a TINY random-init model (2 layers, 32-dim) so the whole file runs in a couple of
+seconds and needs no dataset or checkpoint (except the last test, which loads the real one if it
+exists).
 
 All calls into the model go through the two helpers `build()` and `forward()` below. If you
-change GPT's constructor or its return value (e.g. drop the KV cache so it no longer returns
-`caches`), fix it in ONE place here instead of in every test.
+change GPT's constructor or its return value, fix it in ONE place here instead of in every test.
 """
 import math
 import os
@@ -16,12 +15,13 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 import pytest
+from mlx.utils import tree_flatten, tree_map
 
 from config import Config
 from model import GPT
 from sample import generate
 
-VOCAB = 65   # about the size of the char-level Shakespeare/TinyStories vocab
+VOCAB = 65   # about the size of a char-level vocab
 
 
 def tiny_config() -> Config:
@@ -53,7 +53,7 @@ def random_batch(B=4, T=16, seed=1):
 def test_builds_and_has_parameters():
     model = build()
     mx.eval(model.parameters())
-    n = sum(p.size for _, p in nn.utils.tree_flatten(model.parameters()))
+    n = sum(p.size for _, p in tree_flatten(model.parameters()))
     assert n > 0
 
 
@@ -80,6 +80,73 @@ def test_causal_future_tokens_do_not_leak():
     b, _ = forward(model, x2)
     assert mx.allclose(a[:, :-1], b[:, :-1], atol=1e-5).item()
     assert not mx.allclose(a[:, -1], b[:, -1], atol=1e-5).item()
+
+
+def test_rejects_sequence_longer_than_block_size():
+    model = build()
+    with pytest.raises(AssertionError):
+        forward(model, mx.zeros((1, model.block_size + 1), dtype=mx.int32))
+
+
+def test_param_count_matches_formula():
+    # Guards both the architecture and the "~2.7M params" claims in README/config/docs. Per block:
+    #   qkv  : C x 3C weight + 3C bias      proj : C x C  + C
+    #   up   : C x 4C        + 4C           down : 4C x C + C
+    #   ln1, ln2 : C each
+    # = 12C^2 + 11C. Plus the (tied) token embedding V x C and the final norm C.
+    cfg = Config()                                   # the real default shape
+    C, L, V = cfg.n_embd, cfg.n_layer, VOCAB
+    expected = V * C + L * (12 * C * C + 11 * C) + C
+    assert GPT(cfg, V).num_params() == expected
+    assert round(expected / 1e6, 2) == 2.68          # what the docs say
+
+
+def test_residual_output_projections_get_scaled_init():
+    # _init_weights finds attention's `proj` and the MLP's `down` BY NAME and shrinks their init by
+    # 1/sqrt(2*n_layer). Rename either layer and the scaling silently stops applying — training
+    # still works, so nothing else would notice. This test does.
+    cfg = Config()
+    mx.random.seed(0)
+    model = GPT(cfg, VOCAB)
+    small = 0.02 / (2 * cfg.n_layer) ** 0.5
+    for name, w in tree_flatten(model.parameters()):
+        if not name.endswith(".weight") or w.ndim != 2:
+            continue                                 # skip biases and RMSNorm gains
+        scaled = name.endswith("attn.proj.weight") or name.endswith("ffn.down.weight")
+        want = small if scaled else 0.02
+        got = mx.std(w).item()
+        assert abs(got - want) / want < 0.1, f"{name}: std {got:.4f}, expected {want:.4f}"
+
+
+def test_kv_cache_matches_full_forward():
+    # Feeding a sequence one token at a time through the KV cache must give the SAME logits as one
+    # full forward pass. This pins down the cache concat, the RoPE `offset`, and the generalized
+    # causal mask all at once (a sharper check than comparing sampled tokens).
+    model = build()
+    x, _ = random_batch(B=2, T=12)
+    full, _ = forward(model, x)                      # (B, T, vocab) in one go
+
+    logits, _, caches = model(x[:, :5])              # prime the cache on a 5-token prefix
+    steps = [logits]
+    for t in range(5, x.shape[1]):                   # then one token at a time
+        logits, _, caches = model(x[:, t:t + 1], caches=caches)
+        steps.append(logits)
+    incremental = mx.concatenate(steps, axis=1)
+    assert mx.allclose(full, incremental, atol=1e-4).item()
+
+
+@pytest.mark.xfail(strict=True, reason="REVIEW: RoPE's float32 cos/sin promote bf16 Q/K to float32")
+def test_bfloat16_model_stays_bfloat16():
+    # With cfg.dtype="bfloat16" (medium preset) the whole forward pass should run in bf16; only the
+    # loss upcasts to float32 on purpose. If something mixes in a float32 array, MLX promotes the
+    # result and everything after it silently runs in float32 — costing the memory/speed bf16 is for.
+    model = build()
+    model.update(tree_map(lambda p: p.astype(mx.bfloat16), model.parameters()))
+    x, y = random_batch()
+    logits, loss, caches = model(x, y)
+    assert loss.dtype == mx.float32                  # deliberate upcast for the loss
+    assert logits.dtype == mx.bfloat16
+    assert caches[0][0].dtype == mx.bfloat16         # the cached Keys
 
 
 # --- training -----------------------------------------------------------------------------------
