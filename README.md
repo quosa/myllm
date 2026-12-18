@@ -134,8 +134,6 @@ Everything is in `config.py`.
   subword one, so the same `block_size` covers far more text.
 - **Data.** Point `data_url` / `data_path` at a different corpus to train on something other
   than Shakespeare.
-- **Attention tweaks (recent papers).** `use_qk_norm` (RMSNorm Q/K before scoring — training
-  stability).
 - **Scale it up.** `dtype = "bfloat16"` (half-precision weights) and `use_grad_checkpoint = True`
   (recompute activations in backward) let a much bigger model fit on the laptop. `config.medium()`
   is a ready ~20-25M-param preset that turns both on — swap the last line of `config.py` to

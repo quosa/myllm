@@ -30,13 +30,6 @@ class Config:
     # fall off across the head dimension; 10000 is the value used by GPT-NeoX/Llama/etc.
     rope_base: float = 10000.0
 
-    # --- attention tweaks (recent-paper experiments) -------------------------
-    # use_qk_norm: RMSNorm each attention head's Query and Key vectors before computing Q·Kᵀ
-    # (the "QK-Norm" trick, now standard in many 2024-25 models). It bounds the size of the
-    # attention logits, which stops them blowing up and lets you train at a higher learning
-    # rate without divergence. Cheap stability win; off by default to keep the base model plain.
-    use_qk_norm: bool = False
-
     # --- scaling knobs (train a BIGGER model on the same laptop) ------------
     # dtype: the precision weights and compute use. "float32" is the safe default; "bfloat16"
     # halves memory and speeds up the matmuls, so you can fit/serve a model ~twice as big — at a
@@ -164,7 +157,6 @@ def medium() -> Config:
         block_size=256,                                  # longer context
         dtype="bfloat16",                                # half-precision weights -> fits in memory
         use_grad_checkpoint=True,                        # recompute activations -> fits in memory
-        use_qk_norm=True,                                # stability matters more at this scale
         # tokenizer="bpe", bpe_vocab_size=2048,            # subwords: real tokens + far more context
         tokenizer="bpe", bpe_vocab_size=1024,            # subwords: real tokens + far more context
         batch_size=32,                                   # bigger model -> smaller batch to fit

@@ -104,14 +104,6 @@ class CausalSelfAttention(nn.Module):
         self.qkv = nn.Linear(cfg.n_embd, 3 * cfg.n_embd)
         self.proj = nn.Linear(cfg.n_embd, cfg.n_embd)   # output projection, after merging heads
 
-        # QK-Norm (optional): an RMSNorm applied to each head's Query and Key vectors before
-        # scoring. It re-scales every head to unit RMS, so Q·Kᵀ can't run away to giant logits —
-        # a cheap training-stability trick. The two norms have their OWN learnable gains, hence
-        # two modules; they operate over the last axis (head_dim). None when the flag is off.
-        self.use_qk_norm = cfg.use_qk_norm
-        self.q_norm = nn.RMSNorm(self.head_dim) if cfg.use_qk_norm else None
-        self.k_norm = nn.RMSNorm(self.head_dim) if cfg.use_qk_norm else None
-
         self.attn_dropout = nn.Dropout(cfg.dropout)
         self.resid_dropout = nn.Dropout(cfg.dropout)
 
@@ -130,12 +122,6 @@ class CausalSelfAttention(nn.Module):
         q = q.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
         k = k.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
         v = v.reshape(B, T, self.n_head, hd).transpose(0, 2, 1, 3)
-
-        # QK-Norm (optional): normalize each head's Q and K *before* RoPE so the rotation acts on
-        # already-bounded vectors and the later Q·Kᵀ logits stay in a sane range.
-        if self.use_qk_norm:
-            q = self.q_norm(q)
-            k = self.k_norm(k)
 
         # RoPE: rotate Q and K by each token's ABSOLUTE position. `offset` is how many tokens
         # already sit in the cache, so these new tokens get positions offset, offset+1, ...

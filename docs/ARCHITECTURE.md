@@ -189,17 +189,6 @@ output    = attention · V
   MLX ships a fused `mx.fast.scaled_dot_product_attention`, but seeing the steps is the point. Do
   not replace it.
 
-#### Two optional attention tweaks (recent papers)
-
-Both are off by default and config-gated; each travels with the checkpoint (the flag lives in the
-saved `config`), so sampling rebuilds the exact same architecture.
-
-- **QK-Norm** (`use_qk_norm`). Apply an `RMSNorm` to each head's Query and Key vectors (over
-  `head_dim`) **before** RoPE/scoring. This bounds the magnitude of `Q·Kᵀ`, so the attention
-  logits can't blow up — a cheap stability win that lets you push the learning rate higher without
-  divergence. Q and K get their own learnable gains (two `RMSNorm` modules), adding a handful of
-  params. Now standard in many 2024-25 models.
-
 ### 3.4 RMSNorm
 
 `nn.RMSNorm(n_embd)` rescales each token vector by its root-mean-square, then multiplies by a
@@ -478,12 +467,11 @@ story of LLM scaling in miniature.
 | `n_layer` | 6 | number of transformer blocks (depth = reasoning steps) |
 | `dropout` | 0.1 | regularization |
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
-| `use_qk_norm` | False | RMSNorm Q and K per head before scoring (§3.3) — stability win |
 | `dtype` | "float32" | weight/compute precision; `"bfloat16"` ~halves memory to fit a bigger model (§4) |
 | `use_grad_checkpoint` | False | recompute block activations in backward to save memory (§4) |
 
 > **`config.medium()`** returns a ~20-25M-param preset (`n_embd=512`, `n_layer=8`, `block_size=256`,
-> bf16 + grad-checkpoint + QK-Norm). Swap the last line of `config.py` to `config = medium()` to
+> bf16 + grad-checkpoint). Swap the last line of `config.py` to `config = medium()` to
 > train it; expect it to take much longer than the default ~7 min.
 
 ### Training
