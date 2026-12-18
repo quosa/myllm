@@ -5,7 +5,7 @@ commented and meant to be read directly; this document is the map that ties them
 the reference for every knob. If you only read one source file, read `model.py`.
 
 `myllm` is a small, educational GPT written in Apple's [MLX](https://github.com/ml-explore/mlx).
-It is a ~2024-era transformer (RoPE, RMSNorm, GELU (not SwiGLU!), KV cache, optional GQA) kept
+It is a ~2024-era transformer (RoPE, RMSNorm, GELU (not SwiGLU!), KV cache) kept
 deliberately tiny (~2.7M params by default) so it trains in minutes on an Apple-Silicon laptop.
 Every design choice optimizes for *understanding* over performance.
 
@@ -16,12 +16,11 @@ Every design choice optimizes for *understanding* over performance.
 3. [The model](#3-the-model-modelpy)
 4. [Training (pretraining)](#4-training-trainpy)
 5. [Sampling / generation](#5-sampling--generation-samplepy)
-6. [Post-training (SFT)](#6-post-training-sft-sftpy)
-7. [Configuration reference](#7-configuration-reference-configpy)
-8. [Checkpoint format](#8-checkpoint-format)
-9. [Parameter budget](#9-parameter-budget)
-10. [What's modern vs. GPT-2](#10-whats-modern-vs-gpt-2)
-11. [Glossary](#11-glossary)
+6. [Configuration reference](#6-configuration-reference-configpy)
+7. [Checkpoint format](#7-checkpoint-format)
+8. [Parameter budget](#8-parameter-budget)
+9. [What's modern vs. GPT-2](#9-whats-modern-vs-gpt-2)
+10. [Glossary](#10-glossary)
 
 ---
 
@@ -319,7 +318,10 @@ for a ~20-25M-param preset):
 ## 5. Sampling / generation (`sample.py`)
 
 Generation is autoregressive: forward pass → logits for the next token → pick one → append →
-repeat. `GPT.generate` drives the loop; `sample.py` wraps it with a CLI and an interactive REPL.
+repeat. The loop is `sample.generate(model, idx, ...)`, a plain function in `sample.py` next to
+the CLI and the interactive REPL. It is deliberately **not** a method on `GPT`: the model is only
+the network (ids → logits, plus the optional KV cache in and out), and *choosing* tokens is
+inference policy layered on top.
 
 ### The KV cache
 
@@ -336,7 +338,7 @@ token (O(T) per token). Implementation:
   `[0, block_size)`, the range the model trained on.
 
 > **Limitation:** because re-priming keeps positions in range, generating *past* `block_size`
-> falls back to O(T²) per step. Fine for a tiny model; documented in `generate`'s docstring.
+> falls back to O(T²) per step. Fine for a tiny model; documented in `sample.generate`'s docstring.
 
 ### Sampling controls
 
@@ -360,94 +362,21 @@ MLX's `nn.quantize`. Each weight matrix is split into groups of `--q_group_size`
 each group is stored as small ints plus a scale, so a 4-bit model is ~1/6–1/8 the size of float32
 and decodes faster. A `class_predicate` quantizes only `Linear`/`Embedding` layers whose last
 dimension divides the group size, and the **tied LM
-head comes along for free** — it reuses the now-`QuantizedEmbedding` weight via `as_linear`. To
-keep matrices quantization-friendly at any size, the GELU hidden width is rounded up to a
-multiple of 64 (a no-op at the default `n_embd=192`, where it is already 512). On the default model
+head comes along for free** — it reuses the now-`QuantizedEmbedding` weight via `as_linear`. The
+GELU hidden width `4·n_embd` is a multiple of 64 whenever `n_embd` is a multiple of 16, so every
+matrix quantizes at the default sizes. On the default model
 4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories.
-
-### Entropy-based ("entropix") sampling
-
-`--entropy` switches to a self-paced sampler (`GPT._entropy_sample`) that adapts to the model's
-*own* uncertainty instead of a fixed temperature — when on, it **bypasses** `--temperature`,
-`--top_k`, and `--top_p` (the repetition penalty still applies first). From the next-token
-distribution `p` it measures two quantities, both in nats:
-
-- **entropy** `H = -Σ p·log p` — how spread out the distribution is overall.
-- **varentropy** `Σ p·(-log p − H)²` — the *variance of the surprisal*: is the model torn between a
-  few sharp options (low) or genuinely vague (high)?
-
-The rule: if **both** are below their thresholds the model is confident → take the **argmax**
-(greedy); otherwise sample at a temperature that **rises** with entropy and varentropy, so a more
-uncertain model explores more. Knobs live in `config.py` (`ent_low`, `vent_low`, `ent_base_temp`,
-`ent_ent_coef`, `ent_vent_coef`). This makes the model's uncertainty visible in how the text is
-generated — confident stretches go deterministic, vague ones loosen up.
 
 ### Streaming
 
-`generate` accepts an `on_token` callback invoked with each token id as it's produced.
+`sample.generate` accepts an `on_token` callback invoked with each token id as it's produced.
 `sample.py -i` uses it to print characters live while the KV cache is reused internally — one
 forward step per character instead of re-reading the prompt each time. (With BPE, a token that is
 a partial multibyte UTF-8 sequence renders as `�` mid-stream; harmless for ASCII corpora.)
 
-### Serving over HTTP (`serve.py`)
-
-`serve.py` wraps a checkpoint in a standard-library HTTP server (no extra deps) so other programs
-can call the model. `GET /` returns usage/info; `POST /complete` takes `{"prompt", "max_tokens",
-"temperature", "top_k", "top_p", "repetition_penalty", "entropy", "chat", "stream"}` — per-request
-overrides of the server defaults. With `"stream": true` it replies as **Server-Sent Events**, one
-`data: {"text": "..."}` line per token (driven by the same `on_token` callback) ending in
-`data: [DONE]`; otherwise it returns the full text as JSON. It reuses `sample.load_model` (so
-`--quantize` and `--chat` work) and is **single-threaded on purpose**: MLX binds its GPU stream to
-the thread that built the model, so generation runs on the main thread, one request at a time.
-
 ---
 
-## 6. Post-training (SFT) (`sft.py`)
-
-Everything above produces a **base model** — a text continuer. **Post-training** is what turns
-it into something that follows instructions. The first (and most important) stage is
-**Supervised Fine-Tuning (SFT)**, a.k.a. instruction tuning. The full modern recipe is
-*pretrain → SFT → preference tuning (DPO/RLHF)*; `myllm` implements the first two stages of
-that arc conceptually, with SFT in code.
-
-SFT is just pretraining with **two changes**:
-
-1. **Data shape.** Instead of raw text, use `(instruction, response)` pairs wrapped in a fixed
-   template the model learns to recognize:
-   ```
-   Instruction:
-   {instruction}
-
-   Response:
-   {response}<|endoftext|>
-   ```
-   The template uses only characters in the corpus vocab (no `#`), and ends the response with
-   the same `<|endoftext|>` marker the base model already saw between stories — so it doubles as
-   a learned "stop generating" signal.
-
-2. **Loss masking.** Grade the model **only on the response tokens**. It should learn to
-   *produce* the response, not to echo the instruction back. So the cross-entropy for every
-   instruction/header token is multiplied by 0; only response tokens (plus the end marker)
-   count. This single mask is what makes SFT "supervised" in the instruction sense.
-
-Because there's no human instruction dataset here, `sft.py` **synthesizes** one from the same
-TinyStories corpus: split it on `<|endoftext|>` into individual stories, pick each story's most
-frequent content word as its topic, and form the pair `("Write a story about {topic}.", story)`.
-The pairs therefore use only known characters, and after SFT the model responds to the template
-with a (topical, simple) story instead of ignoring the instruction.
-
-Key pieces in `sft.py`: `build_pairs` (synthesize pairs), `encode_pairs` (tokenize into
-`(ids, loss_mask)`), `sft_loss` (masked cross-entropy: `(ce * mask).sum() / mask.sum()`), and a
-`main` that loads the base `ckpt.npz`, fine-tunes with a small LR for `sft_iters` steps (same
-compiled-step machinery as `train.py`), and saves `ckpt_sft.npz` + `ckpt_sft.json`. Sample it
-with `python sample.py --chat --ckpt ckpt_sft.npz --meta ckpt_sft.json`.
-
-> **Reality check.** A ~2.7M-param model is far too small to become a real assistant — SFT here
-> demonstrates the *mechanism* (template + loss masking + instruction-following emerging), not
-> capability. Preference tuning (DPO/RLHF), the stage after SFT, is not implemented; it aligns
-> an already-capable model to human preferences and needs a base model far larger than this.
-
-## 7. Configuration reference (`config.py`)
+## 6. Configuration reference (`config.py`)
 
 Every hyperparameter lives in one `Config` dataclass. Changing model-shape numbers is the whole
 story of LLM scaling in miniature.
@@ -482,18 +411,6 @@ story of LLM scaling in miniature.
 | `weight_decay` | 0.1 | decoupled decay, weight matrices only |
 | `grad_clip` | 1.0 | max gradient norm |
 
-### Entropy-based sampling (`--entropy`)
-
-Used only by `sample.py --entropy` (see §5); all in nats.
-
-| field | default | meaning |
-|-------|---------|---------|
-| `ent_low` | 0.6 | below this entropy **and** `vent_low` varentropy → greedy argmax |
-| `vent_low` | 0.6 | varentropy threshold for the confident/greedy regime |
-| `ent_base_temp` | 0.6 | temperature floor when sampling (non-greedy regime) |
-| `ent_ent_coef` | 0.3 | how much each nat of entropy heats the temperature |
-| `ent_vent_coef` | 0.3 | how much each nat of varentropy heats the temperature |
-
 ### Tokenizer & data
 
 | field | default | meaning |
@@ -513,7 +430,7 @@ Used only by `sample.py --entropy` (see §5); all in nats.
 
 ---
 
-## 8. Checkpoint format
+## 7. Checkpoint format
 
 A checkpoint is **two files** (both gitignored, both regenerable by retraining):
 
@@ -529,7 +446,7 @@ architecture are not loadable by the current model — retrain.)
 
 ---
 
-## 9. Parameter budget
+## 8. Parameter budget
 
 The defaults give **~2.68M** parameters. Rough breakdown per the default config
 (`n_embd=192`, `n_layer=6`, `n_head=6`, vocab≈65 for char):
@@ -539,14 +456,12 @@ The defaults give **~2.68M** parameters. Rough breakdown per the default config
   (= `2 × n_embd × hidden`, `hidden = 4 × n_embd`) + two RMSNorm gains.
 - Final RMSNorm.
 
-Notable effects of the optional features:
-
 If you change `n_embd` / `n_layer` / `n_head`, update the param-count mentions in `README.md`,
 `config.py`, and this file.
 
 ---
 
-## 10. What's modern vs. GPT-2
+## 9. What's modern vs. GPT-2
 
 `myllm` started as a faithful GPT-2 (2019) and was modernized to ~2024 spec:
 
@@ -562,7 +477,7 @@ Each change is the prevailing default in current open models (Llama, Mistral, Qw
 
 ---
 
-## 11. Glossary
+## 10. Glossary
 
 - **token** — an integer the model actually consumes; one character (char tokenizer) or a
   subword chunk (BPE).
@@ -572,7 +487,7 @@ Each change is the prevailing default in current open models (Llama, Mistral, Qw
 - **residual stream** — the running `x` that each sub-layer adds into (`x += sublayer(x)`).
 - **causal mask** — prevents a position from attending to the future it's predicting.
 - **KV cache** — stored past Keys/Values that make incremental generation O(T) per token.
-- **RoPE / RMSNorm / GELU / GQA ** — see §3.
+- **RoPE / RMSNorm / GELU** — see §3.
 - **warmup / cosine decay** — the LR schedule shape (§4).
 - **perplexity** — `exp(loss)`; intuitively, the model's effective branching factor.
 

@@ -19,6 +19,7 @@ import pytest
 
 from config import Config
 from model import GPT
+from sample import generate
 
 VOCAB = 65   # about the size of the char-level Shakespeare/TinyStories vocab
 
@@ -120,7 +121,7 @@ def greedy_reference(model, idx, n):
 def test_generate_shape_and_range():
     model = build()
     prompt = mx.array([[1, 2, 3]])
-    out = model.generate(prompt, max_new_tokens=10, temperature=1.0, top_k=5)
+    out = generate(model, prompt, max_new_tokens=10, temperature=1.0, top_k=5)
     assert out.shape == (1, 13)
     assert mx.array_equal(out[:, :3], prompt).item()   # the prompt is kept, tokens appended
     assert ((out >= 0) & (out < VOCAB)).all().item()
@@ -128,12 +129,12 @@ def test_generate_shape_and_range():
 
 @pytest.mark.parametrize("n_new", [5, 30])   # 30 > block_size: exercises the context sliding
 def test_generate_matches_naive_greedy(n_new):
-    # top_k=1 makes sampling greedy (only the argmax survives the filter), so model.generate —
+    # top_k=1 makes sampling greedy (only the argmax survives the filter), so sample.generate —
     # with its KV cache and window re-priming — must produce exactly what the naive
     # full-recompute loop produces. If you remove the KV cache, this should STILL pass.
     model = build()
     prompt = mx.array([[5, 6, 7, 8]])
-    fast = model.generate(prompt, max_new_tokens=n_new, temperature=1.0, top_k=1)
+    fast = generate(model, prompt, max_new_tokens=n_new, temperature=1.0, top_k=1)
     slow = greedy_reference(model, prompt, n_new)
     assert fast.tolist() == slow.tolist()
 
@@ -142,10 +143,6 @@ def test_generate_matches_naive_greedy(n_new):
 
 @pytest.mark.skipif(not (os.path.exists("ckpt.npz") and os.path.exists("ckpt.json")),
                     reason="no trained ckpt.npz/ckpt.json (run train.py)")
-# EXPECTED to fail right now: the existing ckpt was trained with GQA (separate q_proj/kv_proj)
-# and a SwiGLU feed-forward (ffn.gate); the model now has one fused `qkv` and a GELU MLP.
-# Remove this marker after retraining with train.py.
-@pytest.mark.xfail(reason="ckpt.npz predates fused qkv + SwiGLU->GELU — retrain", raises=ValueError)
 def test_trained_checkpoint_still_loads():
     # The tiny random models above can't tell you whether your EXISTING checkpoint still fits
     # the model. This one can: load_weights is strict, so a renamed/removed/reshaped parameter
@@ -153,5 +150,5 @@ def test_trained_checkpoint_still_loads():
     # position table), this failing is expected — retrain with train.py.
     from sample import load_model
     model, encode, decode = load_model("ckpt.npz", "ckpt.json")
-    out = model.generate(mx.array([encode("Once upon a time")]), max_new_tokens=20, top_k=1)
+    out = generate(model, mx.array([encode("Once upon a time")]), max_new_tokens=20, top_k=1)
     assert len(decode(out[0].tolist())) > len("Once upon a time")

@@ -38,19 +38,6 @@ class Config:
     # copy of the weights for the optimizer; here the bf16 weights ARE the master copy.
     dtype: str = "float32"
 
-    # --- entropy-based ("entropix") sampling --------------------------------
-    # An alternative to fixed temperature/top-k/top-p (sample.py --entropy). At each step we
-    # measure the model's OWN uncertainty from the next-token distribution — its entropy (how
-    # spread out it is) and varentropy (how spread out the *surprisal* is, i.e. is it torn
-    # between a few sharp options or genuinely vague) — and adapt sampling to it: when the model
-    # is confident we cool toward greedy; when it is uncertain we heat up. Makes uncertainty
-    # visible and audible in the output. Thresholds/coeffs are in nats. See GPT._entropy_sample.
-    ent_low: float = 0.6        # below this entropy AND vent_low varentropy -> just take argmax
-    vent_low: float = 0.6
-    ent_base_temp: float = 0.6  # temperature floor used when sampling (not in the greedy regime)
-    ent_ent_coef: float = 0.3   # how much each nat of entropy heats the temperature
-    ent_vent_coef: float = 0.3  # how much each nat of varentropy heats the temperature
-
     # --- training ------------------------------------------------------------
     batch_size: int = 64        # how many text chunks per gradient step
     learning_rate: float = 3e-4 # peak AdamW step size (after warmup)
@@ -88,17 +75,6 @@ class Config:
     # data_dir is empty we fall back to data_url (the TinyStories demo).
     data_dir: str = ""                  # e.g. "./mydata" — leave empty to use data_url
     data_glob: str = "**/*.txt"         # which files under data_dir to include (recursive)
-
-    # --- supervised fine-tuning (SFT / instruction tuning) ------------------
-    # After pretraining (train.py), SFT teaches the base model to FOLLOW INSTRUCTIONS instead
-    # of just continuing text. We build instruction/response pairs from the story corpus, wrap
-    # them in a fixed template, and train only on the RESPONSE tokens (loss masking). See sft.py.
-    sft_ckpt_path: str = "ckpt_sft.npz"     # fine-tuned weights (separate from the base ckpt)
-    sft_meta_path: str = "ckpt_sft.json"
-    sft_lr: float = 1e-4                     # smaller LR than pretraining — just a gentle nudge
-    sft_iters: int = 2000                   # SFT needs far fewer steps than pretraining
-    sft_warmup_iters: int = 50
-    sft_max_pairs: int = 5000               # how many stories to turn into instruction pairs
 
     # --- bookkeeping ---------------------------------------------------------
     data_path: str = "tinystories.txt"  # raw training text

@@ -29,21 +29,16 @@ schedule, and decoupled weight decay on matrices only.
 python data.py                       # download + tokenize the corpus, print stats
 python bpe.py                        # standalone BPE demo (train + encode/decode)
 python train.py                      # pretrain (5000 iters, ~7 min), saves ckpt.npz + ckpt.json
-python sft.py                        # post-train: instruction-tune the base ckpt -> ckpt_sft.*
 python sample.py --prompt "ROMEO:"   # one-shot generation from the base checkpoint
 python sample.py -i                  # interactive: load once, loop prompts, stream output
-python sample.py --chat --ckpt ckpt_sft.npz --meta ckpt_sft.json --prompt "Write a story about a cat."
-python serve.py                      # HTTP completion API (stdlib only) at 127.0.0.1:8000
 ```
 
 `sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8), `--top_k` (40), `--top_p`
-(0=off), `--repetition_penalty` (1.0=off), `--entropy` (entropy-based "entropix" sampling;
-overrides temperature/top_k/top_p), `--quantize` (0=off; 2/3/4/6/8-bit inference) +
-`--q_group_size` (64), `-i`/`--interactive`, `--chat` (instruction mode,
-use with an SFT ckpt), `--ckpt`, `--meta`.
+(0=off), `--repetition_penalty` (1.0=off), `--quantize` (0=off; 2/3/4/6/8-bit inference) +
+`--q_group_size` (64), `-i`/`--interactive`, `--ckpt`, `--meta`.
 
 Toggle behavior from `config.py`: `tokenizer` (`"char"`/`"bpe"`) + `bpe_vocab_size`,
-`ent_*`/`vent_*` (entropy-sampling knobs), `dtype` (`"bfloat16"` to scale up), `data_url`. `config.medium()` is a ~20-25M scaled preset.
+`dtype` (`"bfloat16"` to scale up), `data_url`. `config.medium()` is a ~20-25M scaled preset.
 
 The tokenized corpus is cached to disk and **memory-mapped** (`data.load_tokens`): `data.py`
 writes `<corpus>.<tokenizer>.tokens.bin` (+ `.json`) once and `get_batch` reads windows from the
@@ -64,11 +59,9 @@ config.
 |-------------|------|
 | `data.py`   | tokenizers (`CharTokenizer`, dispatch to `bpe`) + `get_batch` window sampler + save/load. |
 | `bpe.py`    | from-scratch byte-level BPE tokenizer (minbpe-style). Used when `config.tokenizer="bpe"`. |
-| `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE/GQA) → `MLP` → `Block` → `GPT`. |
+| `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE, KV cache) → `MLP` → `Block` → `GPT`. Only `nn.Module`s: forward pass + loss, no generation. |
 | `train.py`  | pretraining loop (`mx.compile`, warmup→cosine LR, masked weight decay), `estimate_loss`, save. |
-| `sft.py`    | post-training: instruction-tune the base ckpt with **loss-masked** (instruction,response) pairs synthesized from the corpus. |
-| `sample.py` | autoregressive generation (top-k/top-p/rep-penalty); `-i` REPL, `--chat` instruction mode. |
-| `serve.py`  | stdlib-only HTTP completion API around a checkpoint: `POST /complete` (JSON), `stream:true` for SSE. Single-threaded (MLX binds its GPU stream to the model's thread). Reuses `sample.load_model`. |
+| `sample.py` | `load_model` + the generation loop `generate(model, idx, ...)` (KV cache, temperature/top-k/top-p/rep-penalty) + CLI; `-i` REPL. Sampling lives here, NOT in `model.py`. |
 | `config.py` | single `Config` dataclass with every hyperparameter, commented. |
 
 ## Conventions / things to preserve

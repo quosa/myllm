@@ -35,8 +35,9 @@ This is the whole stack of "what is happening at the lowest layers of an LLM":
 8. **Training loop** (`train.py`) — sample random chunks of text, predict the next char at
    every position, backprop, step the optimizer.
 9.  **Sampling** (`sample.py`) — feed a prompt, get logits for the next char, sample from the
-   softmax, append, repeat. A **KV cache** in `generate()` makes each new char one forward
-   step over a single token instead of re-reading the whole context.
+   softmax, append, repeat. A **KV cache** makes each new char one forward step over a single
+   token instead of re-reading the whole context. (The loop lives in `sample.py`, not the model:
+   `model.py` is only the network.)
 
 This is a ~2024-era transformer, not the original 2019 GPT-2: it uses RoPE (not learned
 position embeddings), RMSNorm (not LayerNorm), and a KV cache at inference.
@@ -62,9 +63,6 @@ python sample.py --prompt "ROMEO:"
 
 # 5b. ...or run it interactively: loads once, then loop typing prompts and watch it stream
 python sample.py -i
-
-# 5c. ...or serve it over HTTP so other programs can call it (stdlib only, no extra deps)
-python serve.py            # then: curl -s localhost:8000/complete -d '{"prompt": "Once"}'
 ```
 
 > It's a *character-level Shakespeare continuer*, not a chatbot — give it the start of a line
@@ -83,7 +81,7 @@ config = medium()               # (optional) the larger ~20-25M preset
 
 ```bash
 python train.py            # trains on your corpus
-python serve.py            # serve the result
+python sample.py -i        # try it out
 ```
 
 A 2.7–25M model won't be an assistant, but on focused data it makes a surprisingly decent
@@ -97,10 +95,8 @@ domain-specific autocomplete / text generator.
 | `bpe.py`    | a from-scratch byte-level BPE tokenizer (used when `tokenizer = "bpe"`) |
 | `model.py`  | the GPT itself — embeddings, attention, feed-forward, blocks, head. **Read this first.** |
 | `train.py`  | the pretraining loop (`mx.compile`, warmup→cosine LR, weight decay) + loss reporting |
-| `sft.py`    | post-training: instruction-tune the base model on loss-masked (instruction, response) pairs |
-| `serve.py`  | a tiny stdlib HTTP completion API (`POST /complete`, with optional SSE streaming) around a checkpoint |
-| `sample.py` | autoregressive generation (`-i` = interactive REPL, `--chat` = instruction mode) |
-| `config.py` | one place for all hyperparameters (model size, lr, tokenizer, GQA toggles, etc.) |
+| `sample.py` | the generation loop (KV cache, temperature/top-k/top-p) + CLI (`-i` = interactive REPL) |
+| `config.py` | one place for all hyperparameters (model size, lr, tokenizer, etc.) |
 
 ## Knobs to play with
 
@@ -120,5 +116,4 @@ Everything is in `config.py`.
   corpora bigger than RAM.
 
 Sampling controls (flags on `sample.py`): `--temperature`, `--top_k`, `--top_p` (nucleus),
-`--repetition_penalty`, `--tokens`, `--entropy` (adapt sampling to the model's own uncertainty),
-`--quantize 4`/`8` (n-bit weights — ~6× smaller, still coherent).
+`--repetition_penalty`, `--tokens`, `--quantize 4`/`8` (n-bit weights — ~6× smaller, still coherent).
