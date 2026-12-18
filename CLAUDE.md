@@ -46,8 +46,7 @@ overrides temperature/top_k/top_p), `--quantize` (0=off; 2/3/4/6/8-bit inference
 use with an SFT ckpt), `--ckpt`, `--meta`.
 
 Toggle behavior from `config.py`: `tokenizer` (`"char"`/`"bpe"`) + `bpe_vocab_size`,
-`ent_*`/`vent_*` (entropy-sampling knobs), `dtype` (`"bfloat16"` to scale up),
-`use_grad_checkpoint` (save memory), `data_url`. `config.medium()` is a ~20-25M scaled preset.
+`ent_*`/`vent_*` (entropy-sampling knobs), `dtype` (`"bfloat16"` to scale up), `data_url`. `config.medium()` is a ~20-25M scaled preset.
 
 The tokenized corpus is cached to disk and **memory-mapped** (`data.load_tokens`): `data.py`
 writes `<corpus>.<tokenizer>.tokens.bin` (+ `.json`) once and `get_batch` reads windows from the

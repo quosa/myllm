@@ -297,7 +297,7 @@ This is the "W" in AdamW, made selective.
 
 ### Scaling up: precision & memory
 
-Two config knobs let a much bigger model train on the same laptop (`config.medium()` flips both on
+One config knob lets a much bigger model train on the same laptop (`config.medium()` flips it on
 for a ~20-25M-param preset):
 
 - **`dtype="bfloat16"`.** Right after init the model is cast to bf16 (`tree_map(astype)`), so
@@ -305,11 +305,6 @@ for a ~20-25M-param preset):
   The one place low precision bites, the softmax/log inside the loss, is kept in float32 by
   upcasting the logits in `GPT.__call__`. (Teaching simplification: real mixed precision also
   keeps an fp32 *master* copy of the weights for the update; here the bf16 weights are the master.)
-- **`use_grad_checkpoint=True`.** Each block is wrapped in `nn.utils.checkpoint` during training,
-  which **discards the block's internal activations and recomputes them in the backward pass**.
-  That trades ~30% more compute for a large drop in peak memory — the lever that lets you go deeper
-  without running out of room. `nn.utils.checkpoint` (not bare `mx.checkpoint`) is used so
-  gradients still reach the block's *parameters*; it is a no-op at inference (no backward).
 
 ### Monitoring & checkpoint
 
@@ -468,10 +463,9 @@ story of LLM scaling in miniature.
 | `dropout` | 0.1 | regularization |
 | `rope_base` | 10000.0 | RoPE frequency base (θ) |
 | `dtype` | "float32" | weight/compute precision; `"bfloat16"` ~halves memory to fit a bigger model (§4) |
-| `use_grad_checkpoint` | False | recompute block activations in backward to save memory (§4) |
 
 > **`config.medium()`** returns a ~20-25M-param preset (`n_embd=512`, `n_layer=8`, `block_size=256`,
-> bf16 + grad-checkpoint). Swap the last line of `config.py` to `config = medium()` to
+> bf16). Swap the last line of `config.py` to `config = medium()` to
 > train it; expect it to take much longer than the default ~7 min.
 
 ### Training

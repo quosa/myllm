@@ -83,8 +83,7 @@ def main():
         dt = getattr(mx, config.dtype)
         model.update(tree_map(lambda p: p.astype(dt), model.parameters()))
     mx.eval(model.parameters())               # actually allocate/init the (lazy) weights
-    print(f"model parameters: {model.num_params()/1e6:.2f}M  (dtype={config.dtype}"
-          f"{', grad-checkpoint' if config.use_grad_checkpoint else ''})")
+    print(f"model parameters: {model.num_params()/1e6:.2f}M  (dtype={config.dtype})")
 
     # Learning-rate schedule: linearly WARM UP from 0 over the first `warmup_iters` steps (so
     # early, half-random gradients don't blow things up), then COSINE-DECAY down to `min_lr`

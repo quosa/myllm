@@ -37,10 +37,6 @@ class Config:
     # this is a teaching simplification — production "mixed precision" also keeps a float32 master
     # copy of the weights for the optimizer; here the bf16 weights ARE the master copy.
     dtype: str = "float32"
-    # use_grad_checkpoint: recompute each block's activations during backprop instead of storing
-    # them (see model.GPT.__call__). Trades ~30% more compute for a big drop in memory — the lever
-    # that lets a deep model train without running out of room. No effect at inference.
-    use_grad_checkpoint: bool = False
 
     # --- entropy-based ("entropix") sampling --------------------------------
     # An alternative to fixed temperature/top-k/top-p (sample.py --entropy). At each step we
@@ -144,9 +140,9 @@ def from_saved(d: dict) -> Config:
 def medium() -> Config:
     """
     A scaled-up preset (~20-25M params vs. the ~2.7M default) for when you want the model to
-    actually get *good* rather than just demonstrate the mechanics. It leans on the two scaling
-    knobs above so it still fits a laptop: bfloat16 weights + gradient checkpointing. Expect
-    training to take much longer than the default ~7 min.
+    actually get *good* rather than just demonstrate the mechanics. It leans on the bfloat16
+    `dtype` knob above so it still fits a laptop. Expect training to take much longer than the
+    default ~7 min.
 
     To use it, swap the last line of this file to `config = medium()` (or import and pass it
     yourself), then run `python train.py`. block_size is bigger too, so the model sees more
@@ -156,7 +152,6 @@ def medium() -> Config:
         n_embd=512, n_head=8, n_layer=8,                 # wider + deeper
         block_size=256,                                  # longer context
         dtype="bfloat16",                                # half-precision weights -> fits in memory
-        use_grad_checkpoint=True,                        # recompute activations -> fits in memory
         # tokenizer="bpe", bpe_vocab_size=2048,            # subwords: real tokens + far more context
         tokenizer="bpe", bpe_vocab_size=1024,            # subwords: real tokens + far more context
         batch_size=32,                                   # bigger model -> smaller batch to fit

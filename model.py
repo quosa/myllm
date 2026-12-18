@@ -150,7 +150,7 @@ class CausalSelfAttention(nn.Module):
         k_pos = mx.arange(Tk)[None, :]                     # (1, Tk)
         mask = k_pos <= q_pos                              # (T, Tk) True where attending is OK
         att = mx.where(mask, att, float("-inf"))          # block the future with -inf
-        # Normalize each row to attention weights. The default softmax forces the row to sum to 1;
+        # Normalize each row to attention weights. Softmax forces the row to sum to 1.
         att = mx.softmax(att, axis=-1)
         att = self.attn_dropout(att)
 
@@ -284,15 +284,7 @@ class GPT(nn.Module):
             caches = [None] * len(self.blocks)
         new_caches = []
         for block, cache in zip(self.blocks, caches):      # the deep stack of reasoning
-            if self.cfg.use_grad_checkpoint and self.training:
-                # Gradient checkpointing: don't keep this block's internal activations around for
-                # the backward pass — recompute them on the fly instead. Trades extra compute for
-                # much less memory, which is what lets a deeper/wider model fit on the laptop.
-                # `nn.utils.checkpoint` (not bare `mx.checkpoint`) so grads still reach the block's
-                # parameters. Only worthwhile while training; at inference there is no backward.
-                x, cache = nn.utils.checkpoint(block)(x, cache)
-            else:
-                x, cache = block(x, cache)
+            x, cache = block(x, cache)
             new_caches.append(cache)
         x = self.ln_f(x)
         # Tied LM head: (B, T, C) -> (B, T, vocab) next-token scores.
