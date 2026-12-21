@@ -33,6 +33,7 @@ python sample.py --prompt "Once upon a time"   # one-shot generation from the ch
 python sample.py -i                  # interactive: load once, loop prompts, stream output
 pytest                               # test suite (~1 s, tiny random models; no dataset needed)
 python profile_train.py              # per-phase timing, predicted run time, peak memory (--capture: GPU trace)
+python profile_infer.py              # prefill sweep + decode ms/token, float vs 4/8-bit (--medium, --batch, --capture)
 ```
 
 `sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8; 0 = greedy), `--top_k` (40), `--top_p`
@@ -63,6 +64,7 @@ config.
 | `bpe.py`    | from-scratch byte-level BPE tokenizer (minbpe-style). Used when `config.tokenizer="bpe"`. |
 | `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE, KV cache) → `MLP` → `Block` → `GPT`. Only `nn.Module`s: forward pass + loss, no generation. |
 | `train.py`  | pretraining loop. `build_model` / `build_optimizer` (warmup→cosine) / `make_train_step` (the `mx.compile`d step + masked weight decay) are reused by `profile_train.py` and the tests; `estimate_loss`, save. |
+| `profile_infer.py` | prefill sweep (B x T -> ms, prompt tok/s) and per-token decode latency via `generate`'s `on_token`, float vs quantized, effective GB/s; `--random`/`--medium` profile an untrained model of a config. |
 | `profile_train.py` | times get_batch / compiled step / eval batch with explicit `mx.eval` syncs (MLX is lazy), predicts full-run time, peak memory; `--capture` writes a Metal `.gputrace` (GBs; gitignored). |
 | `sample.py` | `load_model` + the generation loop `generate(model, idx, ...)` (KV cache, temperature/top-k/top-p/rep-penalty) + CLI; `-i` REPL. Sampling lives here, NOT in `model.py`. |
 | `config.py` | single `Config` dataclass with every hyperparameter, commented. `from_saved` rebuilds one from `ckpt.json`, ignoring removed knobs. |

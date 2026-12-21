@@ -399,6 +399,35 @@ GELU hidden width `4·n_embd` is a multiple of 64 whenever `n_embd` is a multipl
 matrix quantizes at the default sizes. On the default model
 4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories.
 
+### Profiling inference (`profile_infer.py`)
+
+Generation has two phases with different bottlenecks, so `profile_infer.py` measures them separately:
+
+- **Prefill**: one forward pass over the whole prompt. On a big model it is *compute-bound*
+  (lots of rows per matmul). Metric: prompt tokens/s, felt as time-to-first-token.
+- **Decode**: one token per step through the KV cache. On a big model it is
+  *memory-bandwidth-bound* (every weight is read for every token), which is why quantization
+  speeds it up. Metric: ms/token. Measured between `on_token` callbacks of the real `generate`.
+
+At this repo's sizes both phases are mostly **overhead-bound**: a forward pass is hundreds of small
+kernels plus Python plus a sync, about 1 ms whatever the work. Measured on an M-series laptop:
+
+| | default (2.7M, fp32) | `--medium` (26M, bf16, random init) |
+|---|---|---|
+| prefill, 1 token → full window | 1.2 → 1.3 ms (flat) | 1.2 → 3.2 ms (starts to grow) |
+| prefill, batch 32 (default) / 8 (medium), full window | 4.8 ms, ~860k tok/s | 11 ms, ~184k tok/s |
+| decode ms/token (KV cache) | ~1.1 ms | ~1.2 ms |
+| decode past `block_size` (re-priming) | ~1.5 ms | ~3.3 ms |
+| decode at 4-bit | no faster | no faster |
+
+Reading it: a flat prefill curve means the GPU is not saturated; at default size the KV cache
+barely helps (one cached token costs nearly as much as re-reading 128), and quantizing doesn't help
+either, because decode is not bandwidth-bound yet. Its "effective bandwidth" (weight bytes ÷
+ms/token) is ~10 GB/s, far below the hardware. At medium size the KV cache starts paying (1.2 vs 3.3
+ms). The textbook behaviour (compute-bound prefill, bandwidth-bound decode, faster quantized decode)
+needs a much bigger model. `--capture` writes one decode step as `decode_step.gputrace` (~20 MB) to
+see the individual kernels in Xcode.
+
 ### Streaming
 
 `sample.generate` accepts an `on_token` callback invoked with each token id as it's produced.
