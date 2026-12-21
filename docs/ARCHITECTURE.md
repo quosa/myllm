@@ -146,7 +146,8 @@ reconstructs the exact tokenizer from `ckpt.json` without re-reading the corpus.
 
 ## 3. The model (`model.py`)
 
-The core file, written bottom to top. Below, each component in the order it appears.
+The core file, written bottom to top. Below, each component in the order it appears. (For what each
+line turns into on the GPU, see [`FORWARD_PASS.md`](FORWARD_PASS.md).)
 
 ### 3.1 Token embedding
 
@@ -429,6 +430,14 @@ ms). The textbook behaviour (compute-bound prefill, bandwidth-bound decode, fast
 needs a much bigger model. `--capture` writes one decode step as `profiling/out/decode_step.gputrace` to see the
 individual kernels in Xcode (open it, press Replay; needs Xcode's Metal Toolchain). It's tens to
 hundreds of MB, because a capture snapshots every live buffer.
+
+### From `nn.Module` to GPU kernels (`profiling/trace_forward.py`)
+
+[`FORWARD_PASS.md`](FORWARD_PASS.md) follows one forward pass of a tiny 1-layer model through four
+levels: the outline → the `mlx.nn` code → the MLX graph primitives (`mx.export_to_dot`, drawn as
+`profiling/out/forward.svg`) → the Metal kernels that ran (`--kernels`, from an Instruments Metal
+System Trace). It also covers how MLX turns primitives into pipeline states, dispatches and command
+buffers.
 
 ### Streaming
 

@@ -1,0 +1,220 @@
+# One forward pass, from `nn.Module` down to GPU kernels
+
+This document follows **one forward pass** of `model.py` through four levels of abstraction:
+
+1. **the outline**: what a transformer does, in words
+2. **`mlx.nn` code**: the modules and `mx.` calls in `model.py` that do it
+3. **MLX graph primitives**: the lazy graph MLX builds from that code before anything runs
+4. **Metal compute kernels**: the GPU programs that actually execute
+
+Every name and count below comes from a real run of
+[`profiling/trace_forward.py`](../profiling/trace_forward.py) on a deliberately tiny model: 1 layer,
+2 heads, `n_embd` 64, a 16-token vocabulary, a 4-token prompt, random weights. It's small enough
+that the whole pass fits on one screen, but it contains every operation the full-size model uses.
+Reproduce it with:
+
+```bash
+python profiling/trace_forward.py               # level 3: the graph -> profiling/out/forward.svg
+python profiling/trace_forward.py --kernels     # + level 4: which Metal kernels ran (Instruments)
+python profiling/trace_forward.py --capture     # + profiling/out/forward.gputrace (Xcode, press Replay)
+python profiling/trace_forward.py --layers 2    # watch the graph grow
+```
+
+---
+
+## Level 1 — the outline
+
+```
+input text
+  │  tokenizer (Python, CPU: not part of the model)
+  ▼
+token ids                     (B, T)          integers, e.g. [[1, 2, 3, 4]]
+  │
+embeddings                    (B, T, C)       one learned vector per token id
+  │
+  │   ┌─────────────────────────────────────────┐   ┐
+  ├──►│ RMSNorm (ln1)                           │   │  one Block,
+  │   │ RoPE + multi-head attention             │   │  repeated n_layer times
+  │   └────────────────────┬────────────────────┘   │
+  + ◄──────────────────────┘  residual              │
+  │   ┌─────────────────────────────────────────┐   │
+  ├──►│ RMSNorm (ln2)                           │   │
+  │   │ MLP (up → GELU → down)                  │   │
+  │   └────────────────────┬────────────────────┘   │
+  + ◄──────────────────────┘  residual              ┘
+  │
+RMSNorm (ln_f)                (B, T, C)
+  │
+output layer (tied)           (B, T, vocab)   logits: one score per vocabulary entry
+  │  softmax + sampling (sample.py: not part of the model either)
+  ▼
+next token
+```
+
+That's the outline you suggested, and it's right. Three details worth adding:
+
+- **Tokenizing happens outside the model, and so does sampling.** The model takes integer ids and returns
+  logits. The tokenizer (`data.py` / `bpe.py`) and the softmax + top-k/top-p sampling (`sample.py`)
+  run in Python around it.
+- **RoPE is part of attention, not a step of its own.** It rotates only Q and K, inside
+  `CausalSelfAttention`. The residual stream `x` is never rotated, which is why there is no
+  "add position embeddings" step after the token embeddings.
+- **The output layer has no weights of its own.** It reuses the embedding matrix ("tied"):
+  `token_emb.as_linear(x)` computes `x · Eᵀ`, scoring each position against every token's
+  embedding.
+
+The norm-before-sublayer placement shown above (`x + attn(norm(x))`) is called **pre-norm**.
+
+---
+
+## Between the levels: how MLX code becomes GPU work
+
+Before the table, here's the conceptual layer that connects Python to the GPU. If you've written a
+renderer, most of it will look familiar.
+
+```
+ Python: model(idx)            builds a GRAPH of primitives; nothing runs  (lazy evaluation)
+           │
+ mx.eval(logits)               walks the graph in dependency order and, for each primitive:
+           │
+           ├─ views (Reshape, Transpose, Broadcast, Split ...)
+           │     → no GPU work: a new shape/strides header over the SAME buffer
+           │
+           └─ compute primitives (AddMM, Softmax, RMSNorm ...)
+                 → picks a Metal kernel specialized for this dtype, layout and shape
+                   (the name encodes it: steel_gemm_fused_nt_float32_..._bm64_bn64, vv_Addfloat32)
+                 → gets that kernel's compute PIPELINE STATE (compiled once, then cached)
+                 → encodes a DISPATCH into the current compute command encoder:
+                       setComputePipelineState + setBuffer(inputs, output) + dispatchThreadgroups
+           │
+ command buffer committed      the GPU runs the dispatches in order
+           │
+ mx.eval returns               after waiting for the buffer to complete (the "sync")
+```
+
+| Metal / MLX concept | renderer analogy | in this model |
+|---|---|---|
+| `MTLBuffer` | a vertex/constant buffer | each `mx.array`'s memory. On Apple silicon the CPU and GPU share it (unified memory), so there are no uploads or downloads |
+| compute pipeline state | a compiled shader / PSO | one per kernel name in the Level 4 column. Built on first use, which is why the first forward pass is slower |
+| dispatch (`dispatchThreadgroups`) | a draw call | one compute primitive, e.g. one matmul |
+| threadgroup | a workgroup / tile | e.g. `bm64_bn64`: one threadgroup computes a 64×64 tile of a matmul's output |
+| compute command encoder | a render pass | MLX records a run of dispatches into one encoder |
+| command buffer | a frame's command buffer | the unit committed to the GPU queue. For this tiny pass, Instruments shows a command buffer with a single compute encoder |
+| `mx.eval` | waiting on a fence / present | the CPU blocks until the GPU finishes |
+
+Two consequences you've already met in the profilers:
+
+- **Per-dispatch overhead dominates small models.** This pass encodes a few dozen dispatches, each
+  doing almost no math. That is why `profiling/profile_infer.py` measured about 1 ms per forward pass
+  regardless of prompt length: the time goes to encoding, launching and syncing, not to arithmetic.
+- **Views are free; copies aren't.** Reshape and transpose cost nothing until a kernel needs the
+  data *contiguous*, and then MLX inserts a copy kernel (`g3_copy`) or a "general" strided variant
+  of the kernel (`g2_`/`g3_` prefixes).
+
+### Reading a kernel name
+
+MLX's kernel names describe themselves:
+
+| part | meaning |
+|---|---|
+| `v_` | unary op on a contiguous array (`v_Cosfloat32float32`) |
+| `vv_` | binary op, both inputs contiguous (`vv_Addfloat32`) |
+| `vs_` / `sv_` | binary op, vector ∘ scalar / scalar ∘ vector (`vs_Multiplyfloat32` for `att * hd**-0.5`) |
+| `g2_` / `g3_` / `gg2_` | "general": strided, non-contiguous inputs of rank 2/3. Slower than the contiguous variant |
+| `steel_gemm_…` | MLX's matrix-multiply kernels ("steel" is the matmul kernel family) |
+| `_nt` / `_nn` | whether the second matrix is read transposed (`nt` = A·Bᵀ) or not (`nn` = A·B) |
+| `bm64_bn64_bk16` | the tile: 64×64 output per threadgroup, stepping 16 along the inner dimension |
+| `use_out_source_t` | the kernel also adds a third input to the result: the **bias**, fused into the matmul |
+| `splitk` | the inner dimension is split across threadgroups and the partial sums added by an `accum` kernel |
+| `float32` / `bfloat16` | the dtype. Run `--medium`-style bf16 and every name changes |
+| `Ef4BroadcastBAFf4Divide…Erf…` | a kernel **generated at run time** by `mx.compile`, which fused a chain of elementwise ops into one |
+
+---
+
+## Levels 2–4 — the map
+
+Every row is a step of the outline. **Level 2** is the code from `model.py`, **level 3** is the
+compute primitives in the MLX graph (from `profiling/out/forward.dot`), and **level 4** is the Metal
+kernels that ran them. In this run the graph had **101 primitives: 43 compute + 58 views**, and the
+GPU used **27 distinct kernels**.
+
+| outline step | level 2: `mlx.nn` code | level 3: MLX primitives | level 4: Metal kernel(s) |
+|---|---|---|---|
+| **embeddings** | `self.token_emb(idx)` (`nn.Embedding`) | `Gather` | `gatherfloat32int32_1_2_int`: copy row `id` of the table for each token |
+| **RMSNorm** (`ln1`) | `self.ln1(x)` (`nn.RMSNorm`) | `RMSNorm` | `rmsfloat32`: the whole norm (square, mean, rsqrt, scale) in **one** kernel |
+| **attention: Q, K, V** | `self.qkv(x)` (`nn.Linear` C→3C) then `mx.split`, `reshape`, `transpose` | `AddMM`, then views `Split`/`Reshape`/`Transpose` | `steel_gemm_fused_nt_…use_out_source_t…`: x·Wᵀ **+ bias** in one kernel. The split into q/k/v and heads is free |
+| **RoPE tables** | `rope_tables(T, hd, base)` | `Arange`, `Negative`, `Divide`, `Power`, `Multiply`, `Cos`, `Sin` | `arangefloat32`, `v_Negativefloat32float32`, `vs_Dividefloat32`, `sv_Powerfloat32`, `v_Cos…`, `v_Sin…`: **recomputed on every forward pass, in every layer** |
+| **RoPE rotation** (q and k) | `apply_rope`: `mx.split`, `x1*cos - x2*sin`, `x2*cos + x1*sin`, `mx.concatenate` | `Multiply` ×4, `Subtract`, `Add`, `Concatenate` (per tensor) | `g2_`/`g3_Multiplyfloat32` (strided: the halves are views), `vv_Subtractfloat32`, `vv_Addfloat32`, `gg2_copyfloat32float32` (the concatenate) |
+| **scores Q·Kᵀ/√d** | `(q @ mx.swapaxes(k, -2, -1)) * hd**-0.5` | `Matmul`, `Multiply` | `steel_gemm_fused_nt_…` (no bias: `use_out_source_n`), `vs_Multiplyfloat32` |
+| **causal mask** | `mx.arange`, `k_pos <= q_pos`, `mx.where(mask, att, -inf)` | `Arange` ×2, `Add`, `LessEqual`, `Select` | `arangeint32`, `vs_Addint32`, `g2_LessEqualint32`, `g2_Selectfloat32` |
+| **softmax** | `mx.softmax(att, axis=-1)` | `Softmax` | `block_softmax_float32`: max, exp, sum and divide for a row in one kernel |
+| **weights · V** | `att @ v` | `Matmul` | `steel_gemm_fused_nn_…` |
+| **merge heads** | `y.transpose(0, 2, 1, 3).reshape(B, T, C)` | `Transpose`, `Reshape` | `g3_copyfloat32float32`: the **one** reshape that has to copy, because the transposed data isn't contiguous |
+| **output projection** | `self.proj(y)` (`nn.Linear` C→C) | `AddMM` | `steel_gemm_fused_nt_…use_out_source_t…` (the same kernel as qkv) |
+| **residual** | `x = x + self.attn(...)` | `Add` | `vv_Addfloat32` |
+| **RMSNorm** (`ln2`) | `self.ln2(x)` | `RMSNorm` | `rmsfloat32` |
+| **MLP up** | `self.up(x)` (`nn.Linear` C→4C) | `AddMM` | `steel_gemm_fused_nt_…use_out_source_t…` |
+| **GELU** | `nn.gelu(h)` | `Compiled(Broadcast, Divide, Erf, Add, Multiply …)` | `Ef4BroadcastBAFf4DivideAEGf4ErfF…_contiguous`: `nn.gelu` is wrapped in `mx.compile`, so its formula `x·½(1+erf(x/√2))` becomes **one generated kernel** |
+| **MLP down** | `self.down(h)` (`nn.Linear` 4C→C) | `AddMM` | `steel_gemm_splitk_nt_…` + `steel_gemm_splitk_accum_…_axbpy`: a long inner dimension (256) and a small output, so MLX **splits K** across threadgroups and sums the parts (plus the bias) in a second kernel |
+| **residual** | `x = x + self.ffn(...)` | `Add` | `vv_Addfloat32` |
+| **RMSNorm** (`ln_f`) | `self.ln_f(x)` | `RMSNorm` | `rmsfloat32` |
+| **output layer** | `self.token_emb.as_linear(x)` | views `Flatten`, `Transpose`, then `Matmul` | `steel_gemm_fused_nt_…`: x·Eᵀ against the **same** embedding table the first row gathered from |
+
+The last kernel, `v_copyint32float32`, isn't one of the model's ops. It also shows up in a run
+without the model, so it's MLX's own bookkeeping.
+
+### What the map shows
+
+- **Most of the graph is free.** 58 of 101 primitives are views (`Reshape`, `Transpose`,
+  `Broadcast`, `ExpandDims`, `Split` …). The heads in multi-head attention are pure bookkeeping:
+  `(B, T, C)` → `(B, n_head, T, hd)` is a different set of strides over the same memory.
+- **The math lives in a handful of matmuls.** Six per layer (`qkv`, Q·Kᵀ, weights·V, `proj`, `up`,
+  `down`), plus the output layer once. In a large model these are nearly all the run time. In this tiny
+  one they're about as cheap as the elementwise kernels.
+- **Fusion happens at three places:**
+  1. *Hand-written fused kernels:* `RMSNorm` and `Softmax` are single kernels, not chains of ops.
+  2. *Epilogue fusion:* the bias of `nn.Linear` is added inside the matmul (`AddMM`, `use_out_source_t`).
+  3. *JIT fusion:* `mx.compile` turns a chain of elementwise ops into one generated kernel (GELU here;
+     the whole training step in `train.py`).
+- **The kernel depends on the shape.** `up` (K=64) and `down` (K=256) are the same `nn.Linear`, but
+  they get different kernels: plain tiled GEMM vs split-K. Change `--embd` or `--tokens` and the
+  choices change too.
+- **Cheap wins are visible.** The RoPE table chain (arange → negate → divide → power → outer
+  product → cos/sin) is recomputed in every layer of every
+  forward pass. Caching it once per model would remove it. The `g2_`/`g3_` strided variants show
+  where non-contiguous data costs a little extra.
+- **Layers repeat the same kernels.** With `--layers 2` the graph grows from 101 to 195 primitives,
+  but the set of kernels stays the same: each layer encodes the same dispatches again with
+  different buffers.
+
+### Where to look next
+
+- `open profiling/out/forward.svg`: the level 3 graph as a picture. Arrows show data dependencies,
+  boxes are primitives.
+- `open profiling/out/forward.gputrace`, then **Replay**: every dispatch of level 4 in order, with
+  its pipeline, buffers (open them to see the actual q, k, v and attention numbers) and, after
+  profiling, its GPU time. It needs Xcode's Metal Toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`). The file is about 95 MB because a capture
+  snapshots every live buffer, not just the model's.
+
+---
+
+## Appendix A — SwiGLU instead of GELU
+
+Most current LLMs (Llama, Qwen, Mistral …) use **SwiGLU** in the MLP instead of GELU. It's a *gated*
+MLP: two parallel up-projections, one of them passed through SiLU and used to scale the other.
+
+```python
+# GELU MLP (this repo)                    # SwiGLU MLP (e.g. Llama)
+h = nn.gelu(self.up(x))                   h = nn.silu(self.gate(x)) * self.up(x)
+return self.down(h)                       return self.down(h)
+```
+
+- **One extra weight matrix** (`gate`). To keep the parameter count equal to a 4·C GELU MLP, the
+  hidden size is usually about (8/3)·C instead of 4·C.
+- **Graph and kernels** (measured the same way): the `gate` and `up` projections are two more
+  `AddMM` → `steel_gemm_fused_nt…` dispatches; `nn.silu`, also wrapped in `mx.compile`, becomes one
+  generated kernel `Bf4SigmoidACf4MultiplyAB_V…_contiguous` (x·sigmoid(x)); and the gating `*` is a
+  `vv_Multiplyfloat32`.
+- So compared with GELU it costs one more matmul and one more elementwise kernel per layer, in
+  exchange for generally better quality at the same parameter count.

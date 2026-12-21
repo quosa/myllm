@@ -34,6 +34,7 @@ python sample.py -i                  # interactive: load once, loop prompts, str
 pytest                               # test suite (~1 s, tiny random models; no dataset needed)
 python profiling/profile_train.py    # per-phase timing, predicted run time, peak memory (--capture: GPU trace)
 python profiling/profile_infer.py    # prefill sweep + decode ms/token, float vs 4/8-bit (--medium, --batch, --capture)
+python profiling/trace_forward.py    # tiny forward pass -> MLX graph svg (--kernels: Metal kernel list, --capture: gputrace)
 ```
 
 `sample.py` flags: `--prompt`, `--tokens`, `--temperature` (0.8; 0 = greedy), `--top_k` (40), `--top_p`
@@ -64,6 +65,7 @@ config.
 | `bpe.py`    | from-scratch byte-level BPE tokenizer (minbpe-style). Used when `config.tokenizer="bpe"`. |
 | `model.py`  | the GPT. **Core file.** `CausalSelfAttention` (RoPE, KV cache) → `MLP` → `Block` → `GPT`. Only `nn.Module`s: forward pass + loss, no generation. |
 | `train.py`  | pretraining loop. `build_model` / `build_optimizer` (warmup→cosine) / `make_train_step` (the `mx.compile`d step + masked weight decay) are reused by `profiling/profile_train.py` and the tests; `estimate_loss`, save. |
+| `profiling/trace_forward.py` | one tiny forward pass at every level: `mx.export_to_dot` graph -> `profiling/out/forward.svg`, `--kernels` re-runs itself under `xctrace` (Metal System Trace) and maps kernel names to model.py ops, `--capture` writes `forward.gputrace`. Walkthrough in `docs/FORWARD_PASS.md`; keep its tables in sync if model.py changes. |
 | `profiling/profile_infer.py` | prefill sweep (B x T -> ms, prompt tok/s) and per-token decode latency via `generate`'s `on_token`, float vs quantized, effective GB/s; `--random`/`--medium` profile an untrained model of a config. |
 | `profiling/profile_train.py` | times get_batch / compiled step / eval batch with explicit `mx.eval` syncs (MLX is lazy), predicts full-run time, peak memory; `--capture` writes a Metal `.gputrace` (GBs; gitignored). |
 | `sample.py` | `load_model` + the generation loop `generate(model, idx, ...)` (KV cache, temperature/top-k/top-p/rep-penalty) + CLI; `-i` REPL. Sampling lives here, NOT in `model.py`. |

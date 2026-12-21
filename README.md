@@ -63,6 +63,7 @@ pytest
 # (optional) profile: time per phase + predicted run time for the current config
 python profiling/profile_train.py
 python profiling/profile_infer.py    # prefill vs decode, float vs quantized
+python profiling/trace_forward.py --kernels   # one tiny forward pass: graph (svg) + the Metal kernels it ran
 python train.py
 
 # 5a. generate text from the trained model (one-shot)
@@ -104,6 +105,7 @@ domain-specific autocomplete / text generator.
 | `train.py`  | the pretraining loop (`mx.compile`, warmup→cosine LR, weight decay) + loss reporting |
 | `sample.py` | the generation loop (KV cache, temperature/top-k/top-p) + CLI (`-i` = interactive REPL) |
 | `config.py` | one place for all hyperparameters (model size, lr, tokenizer, etc.) |
+| `profiling/trace_forward.py` | one tiny forward pass at every level: MLX graph (`forward.svg`), Metal kernels (`--kernels`), Xcode capture (`--capture`). Explained in [`docs/FORWARD_PASS.md`](docs/FORWARD_PASS.md) |
 | `profiling/profile_infer.py` | inference profiling: prefill (prompt tok/s) vs decode (ms/token), float vs 4/8-bit, `--medium` for the big preset |
 | `profiling/profile_train.py` | where a training run's time goes: per-phase timings, predicted run time, peak memory; `--capture` = Metal GPU trace |
 | `tests/`    | `pytest` safety net: tokenizers, batching, KV cache, init, checkpoint round-trip, learning |
