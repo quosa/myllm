@@ -313,9 +313,9 @@ for a ~26M-param preset):
   dtype (otherwise every layer after RoPE would silently run in float32). (Teaching simplification: real mixed precision also
   keeps an fp32 *master* copy of the weights for the update; here the bf16 weights are the master.)
 
-### Profiling (`profile_train.py`)
+### Profiling (`profiling/profile_train.py`)
 
-`python profile_train.py` times the three phases of a run with the real `train.py` pieces and the
+`python profiling/profile_train.py` times the three phases of a run with the real `train.py` pieces and the
 current config, then scales them up to a predicted full-run time. On the default model (M-series
 laptop, idle GPU):
 
@@ -332,10 +332,11 @@ Because MLX is lazy, every timer brackets its work with `mx.eval(...)`, the same
 waits on a fence before reading a GPU timer; otherwise you time how fast Python *describes* the
 work. The first compiled call traces and builds the graph, so a few untimed warm-up steps come first.
 
-For a deeper look: `--capture` records one step as a Metal GPU capture (`train_step.gputrace`,
-several GB, gitignored). Open it in Xcode for per-kernel timings, like a frame capture. For a
-whole-run timeline with GPU idle gaps (stalls), use Instruments:
-`xcrun xctrace record --template 'Metal System Trace' --launch -- python train.py`.
+For a deeper look: `--capture` records one step as a Metal GPU capture
+(`profiling/out/train_step.gputrace`, several GB, gitignored). Open it in Xcode and press Replay for
+per-kernel timings, like a frame capture. For a whole-run timeline with GPU idle gaps (stalls), use
+Instruments:
+`xcrun xctrace record --template 'Metal System Trace' --launch -- "$(pyenv which python3)" train.py`.
 
 ### Monitoring & checkpoint
 
@@ -399,9 +400,9 @@ GELU hidden width `4·n_embd` is a multiple of 64 whenever `n_embd` is a multipl
 matrix quantizes at the default sizes. On the default model
 4-bit is ~6.2× smaller (10.7 MB → 1.7 MB) and still writes coherent stories.
 
-### Profiling inference (`profile_infer.py`)
+### Profiling inference (`profiling/profile_infer.py`)
 
-Generation has two phases with different bottlenecks, so `profile_infer.py` measures them separately:
+Generation has two phases with different bottlenecks, so `profiling/profile_infer.py` measures them separately:
 
 - **Prefill**: one forward pass over the whole prompt. On a big model it is *compute-bound*
   (lots of rows per matmul). Metric: prompt tokens/s, felt as time-to-first-token.
@@ -425,8 +426,9 @@ barely helps (one cached token costs nearly as much as re-reading 128), and quan
 either, because decode is not bandwidth-bound yet. Its "effective bandwidth" (weight bytes ÷
 ms/token) is ~10 GB/s, far below the hardware. At medium size the KV cache starts paying (1.2 vs 3.3
 ms). The textbook behaviour (compute-bound prefill, bandwidth-bound decode, faster quantized decode)
-needs a much bigger model. `--capture` writes one decode step as `decode_step.gputrace` (~20 MB) to
-see the individual kernels in Xcode.
+needs a much bigger model. `--capture` writes one decode step as `profiling/out/decode_step.gputrace` to see the
+individual kernels in Xcode (open it, press Replay; needs Xcode's Metal Toolchain). It's tens to
+hundreds of MB, because a capture snapshots every live buffer.
 
 ### Streaming
 

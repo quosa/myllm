@@ -1,9 +1,9 @@
 """
-profile_train.py — where does a training run's time go?
+profiling/profile_train.py — where does a training run's time go?
 
-    python profile_train.py                   # time each phase, predict the full run, peak memory
-    python profile_train.py --steps 200       # more steps = steadier numbers
-    python profile_train.py --capture         # also record ONE training step as a Metal GPU trace
+    python profiling/profile_train.py                   # time each phase, predict the full run, peak memory
+    python profiling/profile_train.py --steps 200       # more steps = steadier numbers
+    python profiling/profile_train.py --capture         # also record ONE training step as a Metal GPU trace
 
 It uses the real pieces from train.py (build_model / build_optimizer / make_train_step and
 estimate_loss's loss_fn), for whatever `config.config` currently is — so switching config.py to
@@ -21,15 +21,25 @@ The three phases of a training run:
   - eval batch : estimate_loss's forward pass — NOT compiled, no backward, and `.item()` makes
                  Python wait for the result before issuing the next one. Short bursts + syncs.
 
---capture writes `train_step.gputrace`, a Metal GPU capture of one compiled step (the equivalent of
-an Xcode frame capture). Open it with `open train_step.gputrace` to see every kernel mx.compile
-produced — the matmuls, softmax, fused elementwise ops — with their GPU timings. For a whole-run
-timeline showing GPU idle gaps (stalls), use Instruments instead:
-    xcrun xctrace record --template 'Metal System Trace' --launch -- python train.py
+--capture writes `profiling/out/train_step.gputrace`, a Metal GPU capture of one compiled step (the
+equivalent of an Xcode frame capture; several GB). Open it, press Replay, and you see every kernel
+mx.compile produced — the matmuls, softmax, fused elementwise ops — with their GPU timings. For a
+whole-run timeline showing GPU idle gaps (stalls), use Instruments instead:
+    xcrun xctrace record --template 'Metal System Trace' --launch -- "$(pyenv which python3)" train.py
+
+Run it from anywhere; paths (--ckpt, the corpus, the capture) are resolved against the repo root.
 """
 import argparse
 import os
+import sys
 import time
+from pathlib import Path
+
+# This script lives in profiling/: import config/model/train from the repo root, and resolve the
+# relative paths in config.py (ckpt.npz, the corpus) against the repo root too.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
 
 # Metal only allows GPU captures if this is set BEFORE the Metal device is created, i.e. before
 # MLX is imported — so parse --capture first.
@@ -38,7 +48,7 @@ ap.add_argument("--steps", type=int, default=100, help="training steps to time")
 ap.add_argument("--warmup", type=int, default=10,
                 help="untimed steps first: the first call traces + compiles the graph")
 ap.add_argument("--eval_batches", type=int, default=50, help="eval forward passes to time")
-ap.add_argument("--capture", action="store_true", help="write train_step.gputrace (one step)")
+ap.add_argument("--capture", action="store_true", help="write profiling/out/train_step.gputrace (one step)")
 args = ap.parse_args()
 if args.capture:
     os.environ["MTL_CAPTURE_ENABLED"] = "1"
@@ -49,7 +59,7 @@ from config import config                                     # noqa: E402
 from data import get_batch, load_data                         # noqa: E402
 from train import build_model, build_optimizer, loss_fn, make_train_step   # noqa: E402
 
-CAPTURE_PATH = "train_step.gputrace"
+CAPTURE_PATH = Path("profiling/out/train_step.gputrace")
 
 
 def ms(seconds: float) -> str:
@@ -121,11 +131,16 @@ def main():
     if args.capture:
         if os.path.exists(CAPTURE_PATH):
             raise SystemExit(f"{CAPTURE_PATH} already exists — delete it first")
+        CAPTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
         x, y = get_batch(train_data, T, B)
         mx.eval(x, y)
-        mx.metal.start_capture(CAPTURE_PATH)
+        # synchronize() on both sides: start/stop around a queue with work still in flight can
+        # give an empty or partial capture.
+        mx.synchronize()
+        mx.metal.start_capture(str(CAPTURE_PATH))
         step(x, y)
         mx.eval(state)
+        mx.synchronize()
         mx.metal.stop_capture()
         print(f"\nwrote {CAPTURE_PATH} — open it with:  open {CAPTURE_PATH}")
 

@@ -15,5 +15,7 @@ tinystories.txt
 hf_models/
 jku/
 
-# Metal GPU captures from profile_train.py --capture (several GB each)
+# profiling/*.py outputs: graphs, Metal GPU captures (--capture; up to several GB), Instruments traces
+profiling/out/
 *.gputrace
+*.trace

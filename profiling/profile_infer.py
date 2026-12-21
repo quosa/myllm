@@ -1,12 +1,12 @@
 """
-profile_infer.py — where does INFERENCE time go? Prefill and decode, measured separately.
+profiling/profile_infer.py — where does INFERENCE time go? Prefill and decode, measured separately.
 
-    python profile_infer.py                     # the trained ckpt.npz, float vs 4-bit vs 8-bit
-    python profile_infer.py --random            # a random-init model of the CURRENT config instead
-    python profile_infer.py --medium            # random-init medium() preset (~26M, bf16): watch
+    python profiling/profile_infer.py                     # the trained ckpt.npz, float vs 4-bit vs 8-bit
+    python profiling/profile_infer.py --random            # a random-init model of the CURRENT config instead
+    python profiling/profile_infer.py --medium            # random-init medium() preset (~26M, bf16): watch
                                                 #   the bottleneck shift without training it first
-    python profile_infer.py --batch 1,8,32      # prefill at several batch sizes
-    python profile_infer.py --capture           # also record ONE decode step as a Metal GPU trace
+    python profiling/profile_infer.py --batch 1,8,32      # prefill at several batch sizes
+    python profiling/profile_infer.py --capture           # also record ONE decode step as a Metal GPU trace
 
 Generating text has two phases with completely different performance profiles:
 
@@ -31,11 +31,21 @@ Renderer analogy: a tiny model is draw-call-bound, not fill-rate- or bandwidth-b
 
 As with profile_train.py, every timer brackets its work with mx.eval (MLX is lazy), and each
 measurement is warmed up first.
+
+Run it from anywhere; paths (--ckpt, the corpus, the capture) are resolved against the repo root.
 """
 import argparse
 import os
 import statistics
+import sys
 import time
+from pathlib import Path
+
+# This script lives in profiling/: import config/model/train from the repo root, and resolve the
+# relative paths in config.py (ckpt.npz, the corpus) against the repo root too.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
 
 # Metal only allows GPU captures if this is set BEFORE MLX is imported — so parse args first.
 ap = argparse.ArgumentParser()
@@ -52,7 +62,7 @@ ap.add_argument("--quantize", default="0,4,8",
 ap.add_argument("--batch", default="1", help="comma-separated batch sizes for the prefill sweep")
 ap.add_argument("--decode_tokens", type=int, default=0,
                 help="tokens to generate (default: block_size + 64, to cross the block_size cliff)")
-ap.add_argument("--capture", action="store_true", help="write decode_step.gputrace (one step)")
+ap.add_argument("--capture", action="store_true", help="write profiling/out/decode_step.gputrace (one step)")
 args = ap.parse_args()
 args.random = args.random or args.medium
 if args.capture:
@@ -65,7 +75,7 @@ from config import config, medium                                # noqa: E402
 from model import GPT                                            # noqa: E402
 from sample import _nbytes, generate, load_model, quantize_model # noqa: E402
 
-CAPTURE_PATH = "decode_step.gputrace"
+CAPTURE_PATH = Path("profiling/out/decode_step.gputrace")
 PROMPT = 8                       # decode starts after an 8-token prompt
 
 
@@ -140,9 +150,15 @@ def capture_decode_step(model, vocab):
     _, _, caches = model(idx)
     mx.eval(caches)
     nxt = mx.random.randint(0, vocab, (1, 1))
-    mx.metal.start_capture(CAPTURE_PATH)
+    CAPTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    mx.eval(nxt)
+    # synchronize() on both sides: start/stop around a queue with work still in flight can give an
+    # empty or partial capture.
+    mx.synchronize()
+    mx.metal.start_capture(str(CAPTURE_PATH))
     logits, _, caches = model(nxt, caches=caches)
     mx.eval(logits, caches)
+    mx.synchronize()
     mx.metal.stop_capture()
     print(f"\nwrote {CAPTURE_PATH} (one decode step) — open it with:  open {CAPTURE_PATH}")
 

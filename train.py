@@ -104,7 +104,7 @@ def make_train_step(model, optimizer):
     """
     Build the compiled training step. Returns (step, state): call `step(x, y)` to get the loss
     (lazily), then `mx.eval(state)` to actually run it and materialize the new weights.
-    (profile_train.py reuses this, so what it times is exactly what train.py runs.)
+    (profiling/profile_train.py reuses this, so what it times is exactly what train.py runs.)
     """
     decay_mask = build_decay_mask(model.parameters())
 
