@@ -24,8 +24,8 @@ The three phases of a training run:
 --capture writes `profiling/out/train_step.gputrace`, a Metal GPU capture of one compiled step (the
 equivalent of an Xcode frame capture; several GB). Open it, press Replay, and you see every kernel
 mx.compile produced — the matmuls, softmax, fused elementwise ops — with their GPU timings. For a
-whole-run timeline showing GPU idle gaps (stalls), use Instruments instead:
-    xcrun xctrace record --template 'Metal System Trace' --launch -- "$(pyenv which python3)" train.py
+whole-run timeline showing GPU idle gaps (stalls), use Instruments instead — see
+docs/FORWARD_PASS.md, "Recording a timeline in Instruments".
 
 Run it from anywhere; paths (--ckpt, the corpus, the capture) are resolved against the repo root.
 """

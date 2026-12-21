@@ -196,6 +196,84 @@ without the model, so it's MLX's own bookkeeping.
   profiling, its GPU time. It needs Xcode's Metal Toolchain
   (`xcodebuild -downloadComponent MetalToolchain`). The file is about 95 MB because a capture
   snapshots every live buffer, not just the model's.
+- Instruments, below: the same work as a **timeline**, CPU and GPU side by side.
+
+---
+
+## Recording a timeline in Instruments
+
+A `.gputrace` is a single frozen step. To see a run *over time* (when the CPU encodes work, when the
+GPU runs it, and the gaps in between) record it with Instruments' **Metal System Trace**. If
+you've profiled a renderer, this is the same view.
+
+### Set up a recording (once)
+
+1. `open -a Instruments` and pick the **Metal System Trace** template.
+2. **Target**: in the target menu at the top left, choose *Choose Target…* and set:
+   - **Executable**: the real interpreter, `$(pyenv which python3)` (here
+     `~/.pyenv/versions/myllm/bin/python3`) or `.venv/bin/python3`. Not the `python3` pyenv *shim*,
+     which is a shell script: Instruments would trace bash.
+   - **Arguments**: e.g. `profiling/profile_infer.py --quantize 0`, `profiling/profile_train.py
+     --steps 20` or `profiling/trace_forward.py`. Keep runs short, because traces get big fast.
+   - **Working directory**: the repo root.
+3. **GPU counters** (optional, gives utilisation graphs): select the **Metal GPU Counters** track and,
+   in its recording options at the bottom, pick a **counter set** (e.g. *Performance Limiters*;
+   names vary by Xcode version). Without this, the run records only one useless counter.
+4. File → **Save as Template…** keeps this setup. From the terminal you can then record with
+   `xcrun xctrace record --template <your.tracetemplate> --launch -- <python> <script> …`
+
+Or skip the UI and get the basic timeline (no counter set) from the terminal:
+
+```bash
+xcrun xctrace record --template 'Metal System Trace' --output profiling/out/infer.trace \
+      --launch -- "$(pyenv which python3)" profiling/profile_infer.py --quantize 0 --decode_tokens 64
+open profiling/out/infer.trace
+```
+
+### Reading it
+
+From top to bottom, the tracks in a recording of `profile_infer.py` look like this:
+
+| track | what it shows | in an MLX run |
+|---|---|---|
+| **Metal Application**: Encoder Time | when the CPU is *encoding* GPU commands | MLX's `eval_gpu` turning graph primitives into dispatches |
+| **GPU** (M4 Max) | when the GPU *executes* your command buffers; expand it for the **Compute** channel | isolated spikes = warm-up and single small dispatches; a solid band = back-to-back passes |
+| **Metal Resource Events** | GPU memory allocated over time | weights, activations, KV cache, MLX's buffer cache |
+| **Display**, **Thermal State** | the window server's frames; chip temperature | not your work. "Nominal" = no throttling |
+| **Time Profiler**: CPU Usage | sampled CPU call stacks (the bottom panel) | Python + MLX building and encoding the graph |
+
+**The CPU side, the call tree.** Open
+`python3 → … → mlx::core::eval → mlx::core::gpu::eval`. Its children are the **graph primitives
+from the Level 3 column**, each with the CPU time spent encoding it. In one `profile_infer.py`
+run: `gpu::eval` took 198 ms (38% of all samples), split into `binary_op_gpu_inplace` 54 ms
+(every elementwise add/multiply: RoPE, mask, residuals), `AddMM::eval_gpu` 22 ms (the
+`nn.Linear`s), `Matmul` 13 ms, `concatenate` 12 ms, `Arange` 9 ms (the RoPE tables and mask,
+rebuilt every pass), then `Compiled`, `Softmax`, `Gather`, … This is the **submission cost** per
+dispatch: the draw-call cost of a renderer. Most of the remaining samples are Python itself
+running `model.py`.
+
+**The GPU side.** Drag across the solid band of the GPU track to select a range, then switch the
+bottom panel (the *Profile* dropdown) to the GPU/Metal views. You get command buffers and encoders
+with their **GPU** durations. Compare them with the CPU time over the same range:
+
+- GPU durations much shorter than the wall time, with holes in the GPU track → **CPU-submission-bound**
+  (Python + encoding can't feed the GPU fast enough). This is the small model.
+- a GPU track that's solid, and counters showing high shader-core/ALU utilisation → **GPU-bound**.
+  Record `profiling/profile_train.py` to see the difference: the compiled step is fewer, bigger
+  dispatches.
+- Turn on the shader timeline in the GPU instrument's recording options to label each dispatch
+  with its kernel (`steel_gemm_…`, `rmsfloat32`, …), the names from the Level 4 column.
+
+**The GPU Counters tab** (in the track filter row at the top) holds the counter graphs over time:
+utilisation, ALU, memory bandwidth, limiters. They only appear if you picked a counter set before
+recording. For per-*kernel* counters, use the `.gputrace` instead: Replay → Profile.
+
+### Two other gauges
+
+- `sudo powermetrics --samplers gpu_power -i 500`: a live text readout of **GPU HW active residency**
+  (the % of time the GPU is on), frequency and power, with no Xcode needed. Run it next to `train.py`.
+- Xcode's GPU gauge in the debug navigator: only for apps launched from an Xcode scheme, so not
+  practical for a Python script.
 
 ---
 

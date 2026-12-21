@@ -336,8 +336,7 @@ work. The first compiled call traces and builds the graph, so a few untimed warm
 For a deeper look: `--capture` records one step as a Metal GPU capture
 (`profiling/out/train_step.gputrace`, several GB, gitignored). Open it in Xcode and press Replay for
 per-kernel timings, like a frame capture. For a whole-run timeline with GPU idle gaps (stalls), use
-Instruments:
-`xcrun xctrace record --template 'Metal System Trace' --launch -- "$(pyenv which python3)" train.py`.
+Instruments; [`FORWARD_PASS.md`](FORWARD_PASS.md#recording-a-timeline-in-instruments) has the steps.
 
 ### Monitoring & checkpoint
 
