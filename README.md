@@ -55,22 +55,22 @@ source .venv/bin/activate
 # 3. download + tokenize TinyStories (~22MB of simple children's stories)
 python data.py
 
-# 4. train (writes ckpt.npz + ckpt.json). ~5 minutes on a Mac.
-
-# (optional) run the test suite — a couple of seconds, no dataset needed
+# 4. run the test suite — a couple of seconds, no dataset needed
 pytest
 
-# (optional) profile: time per phase + predicted run time for the current config
+# 5. train (writes ckpt.npz + ckpt.json). ~5 minutes on a Mac.
+python train.py
+
+# 6a. generate text from the trained model (one-shot)
+python sample.py --prompt "Once upon a time"
+
+# 6b. ...or run it interactively: loads once, then loop typing prompts and watch it stream
+python sample.py -i
+
+# 7. (optional) profile: time per phase + predicted run time for the current config
 python profiling/profile_train.py
 python profiling/profile_infer.py    # prefill vs decode, float vs quantized
 python profiling/trace_forward.py --kernels   # one tiny forward pass: graph (svg) + the Metal kernels it ran
-python train.py
-
-# 5a. generate text from the trained model (one-shot)
-python sample.py --prompt "Once upon a time"
-
-# 5b. ...or run it interactively: loads once, then loop typing prompts and watch it stream
-python sample.py -i
 ```
 
 > It's a *character-level story continuer*, not a chatbot — give it the start of a sentence
