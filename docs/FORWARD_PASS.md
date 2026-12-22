@@ -136,7 +136,7 @@ MLX's kernel names describe themselves:
 Every row is a step of the outline. **Level 2** is the code from `model.py`, **level 3** is the
 compute primitives in the MLX graph (from `profiling/out/forward.dot`), and **level 4** is the Metal
 kernels that ran them. In this run the graph had **101 primitives: 43 compute + 58 views**, and the
-GPU used **27 distinct kernels**.
+GPU used **26 distinct kernels**.
 
 | outline step | level 2: `mlx.nn` code | level 3: MLX primitives | level 4: Metal kernel(s) |
 |---|---|---|---|
@@ -159,9 +159,6 @@ GPU used **27 distinct kernels**.
 | **residual** | `x = x + self.ffn(...)` | `Add` | `vv_Addfloat32` |
 | **RMSNorm** (`ln_f`) | `self.ln_f(x)` | `RMSNorm` | `rmsfloat32` |
 | **output layer** | `self.token_emb.as_linear(x)` | views `Flatten`, `Transpose`, then `Matmul` | `steel_gemm_fused_nt_…`: x·Eᵀ against the **same** embedding table the first row gathered from |
-
-The last kernel, `v_copyint32float32`, isn't one of the model's ops. It also shows up in a run
-without the model, so it's MLX's own bookkeeping.
 
 ### What the map shows
 
@@ -186,6 +183,38 @@ without the model, so it's MLX's own bookkeeping.
 - **Layers repeat the same kernels.** With `--layers 2` the graph grows from 101 to 195 primitives,
   but the set of kernels stays the same: each layer encodes the same dispatches again with
   different buffers.
+
+### Decode: one token turns every matmul into a `gemv`
+
+The map above is a 4-token prompt. Run `python profiling/trace_forward.py --tokens 1 --kernels`
+(one token, as in a decode step) and all the `steel_gemm_*` kernels are replaced by **`gemv`**,
+matrix × vector:
+
+| kernel | is |
+|---|---|
+| `gemv_float32_…_axpby1` | `nn.Linear` (`qkv`, `proj`, `up`, `down`). `axpby` is BLAS for α·A·x + β·y, and `1` = with the bias |
+| `gemv_float32_…_axpby0` | no bias: Q·Kᵀ and the tied output head |
+| `gemv_t_float32_…` | the matrix read transposed: attention weights · V |
+
+The `tm1`/`tm4` variants are tile sizes picked for the shape.
+
+A `gemv` reads every weight from memory once and does a single multiply-add with it, so its speed
+is set by **memory bandwidth**, not arithmetic. That's the "decode is bandwidth-bound" rule, visible
+in one kernel. Profiling `profiling/out/decode_step.gputrace` (Replay → Profile, 6-layer default
+model) shows it:
+
+- 279 dispatches, in compute encoders of ~51 commands each.
+- `gemv_…_axpby1` alone is **199 µs = 42.6% of the step's GPU time** (≈ 470 µs total). The four
+  `nn.Linear`s hold nearly all the weights (6 × 12·C² floats ≈ 10.6 MB), so that's ≈ **53 GB/s**
+  (the Bandwidth counter peaks at ~88 GiB/s), about a tenth of what the M4 Max's memory can
+  deliver. 192×768 matrices are too small to keep the whole GPU streaming.
+- Everything else is small on the GPU: `rmsfloat32` 1.4%, softmax 1.1%, each RoPE-table kernel
+  under 1%. Their real cost is on the CPU (encoding and launching, see the Time Profiler below).
+- 470 µs of GPU work against ~1.1 ms per token of wall time (`profile_infer.py`): the GPU is busy
+  less than half the time. Occupancy and ALU utilisation stay near zero between the bursts.
+
+At a larger size the same `gemv` would run close to the bandwidth limit, and that's when 4-bit
+weights (fewer bytes to read) start to pay off.
 
 ### Where to look next
 

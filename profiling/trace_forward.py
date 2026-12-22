@@ -38,7 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))                # so `import model` works from this subfolder
 OUT = ROOT / "profiling" / "out"
-CHILD_ENV = "TRACE_FORWARD_CHILD"            # set when we re-run ourselves under Instruments
+CHILD_ENV = "TRACE_FORWARD_CHILD"            # under Instruments: a file the child writes its pid to
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--layers", type=int, default=1)
@@ -73,27 +73,31 @@ KERNEL_MEANING = [     # in forward-pass order; the first matching pattern wins
     (r"^gather",                                "embedding lookup: gather rows of the token table"),
     (r"^rms",                                   "RMSNorm, one fused kernel (ln1, ln2, ln_f)"),
     (r"^steel_gemm_fused_nt.*use_out_source_t", "matmul x·Wᵀ + bias in one kernel: nn.Linear (qkv, proj, up)"),
+    # With a single token (--tokens 1, i.e. a decode step) every matmul is matrix x VECTOR: gemv.
+    (r"^gemv_float.*axpby1",                    "gemv W·x + bias (axpby1): nn.Linear, one token (decode)"),
     (r"^arangefloat",                           "RoPE tables: arange of frequency index / positions"),
     (r"Negative|^vs_Divide",                    "RoPE tables: -i / half"),
     (r"Power",                                  "RoPE tables: base ** (-i/half)"),
+    (r"^sv_Multiply",                           "RoPE tables: position x frequency (one position: scalar · vector)"),
     (r"^v_Cos|^v_Sin",                          "RoPE tables: cos / sin of position x frequency"),
     (r"^g[23]_Multiply",                        "RoPE rotation: x1·cos, x2·sin ... (strided halves)"),
     (r"^vv_Subtract",                           "RoPE rotation: x1·cos - x2·sin"),
     (r"^vv_Add",                                "elementwise add: RoPE (x2·cos + x1·sin) and the residuals"),
     (r"^gg2_copy",                              "concatenate: glue the two rotated RoPE halves back together"),
     (r"^steel_gemm_fused_nt",                   "matmul A·Bᵀ: Q·Kᵀ scores, and the tied output head"),
+    (r"^gemv_float.*axpby0",                    "gemv, no bias (axpby0): Q·Kᵀ scores / tied output head, one token"),
     (r"^vs_Multiply",                           "scale scores by 1/sqrt(head_dim)"),
-    (r"^arangeint|^vs_Addint",                  "causal mask: positions (offset + arange)"),
+    (r"^arangeint|^(vs|ss)_Addint",             "causal mask: positions (offset + arange)"),
     (r"LessEqual",                              "causal mask: k_pos <= q_pos"),
     (r"Select",                                 "causal mask: where(mask, scores, -inf)"),
     (r"^block_softmax",                         "softmax over each attention row"),
     (r"^steel_gemm_fused_nn",                   "matmul A·B: attention weights · V"),
+    (r"^gemv_t_",                               "gemv, matrix read transposed: attention weights · V, one token"),
     (r"^g3_copy",                               "strided copy: transpose -> reshape when merging heads"),
     (r"Erf",                                    "GELU: x·Φ(x) via erf, JIT-fused into one kernel"),
     (r"Sigmoid.*Multiply",                      "SiLU: x·sigmoid(x), JIT-fused (SwiGLU)"),
     (r"^steel_gemm_splitk_nt",                  "split-K matmul, partial sums: nn.Linear with a long inner dim (MLP down)"),
     (r"^steel_gemm_splitk_accum.*axbpy",        "split-K: add up the partial sums + bias"),
-    (r"^v_copyint32float32",                    "int32 -> float32 copy (MLX-internal: also appears in a run without the model)"),
 ]
 
 
@@ -160,7 +164,8 @@ def kernel_level():
         # The child must not inherit MTL_CAPTURE_ENABLED (from --capture): with it, Xcode's capture
         # layer adds its own GTMTLCapture_* kernels to the list.
         child_env = {k: v for k, v in os.environ.items() if k != "MTL_CAPTURE_ENABLED"}
-        child_env[CHILD_ENV] = "1"
+        pid_file = Path(tmp) / "child.pid"
+        child_env[CHILD_ENV] = str(pid_file)
         print("\nrecording a Metal System Trace (takes ~10 s) ...")
         subprocess.run(["xcrun", "xctrace", "record", "--template", "Metal System Trace",
                         "--output", str(trace), "--launch", "--", *child],
@@ -169,9 +174,10 @@ def kernel_level():
         xml = subprocess.run(["xcrun", "xctrace", "export", "--input", str(trace), "--xpath",
                               '/trace-toc/run/data/table[@schema="metal-shader-profiler-shader-list"]'],
                              check=True, capture_output=True, text=True).stdout
-    # Only the child's kernels: this parent process is a python3 too, and it is still alive while
-    # the trace records.
-    kernels = shader_names(xml, process=Path(sys.executable).name, skip_pid=os.getpid())
+        child_pid = int(pid_file.read_text())
+    # Only the child's kernels: the trace sees every process on the GPU, including this parent and
+    # any other python3 (e.g. a training run) that happens to be running.
+    kernels = shader_names(xml, pid=child_pid)
     kernels.sort(key=lambda k: describe(k)[0])
     print(f"\nMETAL KERNELS (level 4): {len(kernels)} distinct compute pipelines, in forward-pass "
           f"order (each runs once or more)")
@@ -180,7 +186,7 @@ def kernel_level():
         print(f"  {short:<60}  {describe(k)[1]}")
 
 
-def shader_names(xml: str, process: str, skip_pid: int) -> list[str]:
+def shader_names(xml: str, pid: int) -> list[str]:
     """Pull 'Shader Name' out of xctrace's metal-shader-profiler-shader-list, for one process.
     xctrace XML de-duplicates repeated values as id/ref pairs, so we resolve those as we go."""
     ids, names = {}, []
@@ -197,8 +203,7 @@ def shader_names(xml: str, process: str, skip_pid: int) -> list[str]:
 
     for row in ET.fromstring(xml).iter("row"):
         cells = [value(c) for c in row]
-        if any(c and process in str(c) for c in cells) and \
-                not any(c and f"({skip_pid})" in str(c) for c in cells):
+        if any(c and str(c).endswith(f"({pid})") for c in cells):
             names.append(cells[1].rsplit(" (", 1)[0])    # drop the " (id)" suffix
     return list(dict.fromkeys(names))
 
@@ -222,6 +227,7 @@ def capture_level(model, idx):
 def main():
     model, idx = build()
     if os.environ.get(CHILD_ENV):
+        Path(os.environ[CHILD_ENV]).write_text(str(os.getpid()))
         run_forward_for_trace(model, idx)
         return
     graph_level(model, idx)
